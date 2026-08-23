@@ -5,7 +5,7 @@ FS25 Unified Tool
 - Majik_mapper (full, xml-only, remap, raw)
 - PFK builder
 - PMK builder
-- PNK builder (stub for now)
+- PNK builder (v2)
 - material_sync
 """
 
@@ -19,6 +19,7 @@ import xml.etree.ElementTree as ET
 import yaml
 import re
 from collections import defaultdict
+import secrets
 
 # =============================================================================
 # CONFIG / PATHS
@@ -59,8 +60,30 @@ def detect_script_dirs():
 
 PATHS = detect_script_dirs()
 
-GAME_DATA_ROOT = "D:/portable/GIANTS Software/Farming Simulator 2025/data"
+GLOBAL_PFK_PATH = f"{PATHS['global_yaml_dir']}/pfk_global.yaml"
+GLOBAL_PMK_PATH = f"{PATHS['global_yaml_dir']}/pmk_global.yaml"
+GLOBAL_PNK_PATH = f"{PATHS['global_yaml_dir']}/pnk_global.yaml"
+
+LOCAL_PFK_PATH  = f"{PATHS['local_yaml_dir']}/pfk_local.yaml"
+LOCAL_PMK_PATH  = f"{PATHS['local_yaml_dir']}/pmk_local.yaml"
+LOCAL_PNK_PATH  = f"{PATHS['local_yaml_dir']}/pnk_local.yaml"
+
+GIANTS_PMK_PATH = f"{PATHS['global_yaml_dir']}/pmk_giants.yaml"
+
 mats = f"{PATHS['mod_dir']}/_assets/mats"
+
+GLOBAL_PFK  = safe_load_registry(GLOBAL_PFK_PATH,  "PFKRegistry")
+GLOBAL_PMK  = safe_load_registry(GLOBAL_PMK_PATH,  "PMKRegistry")
+GLOBAL_PNK  = safe_load_registry(GLOBAL_PNK_PATH,  "PNKRegistry")
+
+LOCAL_PFK   = safe_load_registry(LOCAL_PFK_PATH,   "PFKRegistry")
+LOCAL_PMK   = safe_load_registry(LOCAL_PMK_PATH,   "PMKRegistry")
+LOCAL_PNK   = safe_load_registry(LOCAL_PNK_PATH,   "PNKRegistry")
+
+GIANTS_PMK  = safe_load_registry(GIANTS_PMK_PATH,  "PMKRegistry")
+
+GAME_DATA_ROOT = "D:/portable/GIANTS Software/Farming Simulator 2025/data"
+
 # =============================================================================
 # SHARED UTILITIES
 # =============================================================================
@@ -76,6 +99,20 @@ def save_yaml(path, data):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         yaml.safe_dump(data, f, sort_keys=False)
+
+def safe_load_registry(path, key):
+    """
+    Loads a registry safely:
+    - If file doesn't exist → return {}
+    - If file is empty → return {}
+    - If key doesn't exist → return {}
+    - If YAML is malformed → return {}
+    """
+    if not os.path.isfile(path) or os.path.getsize(path) == 0:
+        return {}
+
+    data = load_yaml(path) or {}
+    return data.get(key, {}) or {}
 
 def sha1_file(path):
     h = hashlib.sha1()
@@ -108,31 +145,33 @@ def normalize_value(val):
     return val
 
 def resolve_path(filename):
+    global mats
     main_i3d_dir = PATHS["main_i3d_dir"]
-    mod_dir = PATHS["mod_dir"]
-
     clean = filename.replace("\\", "/")
 
     # $data/
     if clean.startswith("$data/"):
         rel = clean[len("$data/"):]
-        full = f"{GAME_DATA_ROOT}/{rel}"
-        return full if os.path.exists(full) else None
+        return f"{GAME_DATA_ROOT}/{rel}"
 
     # $mats/
     if clean.startswith("$mats/"):
         rel = clean[len("$mats/"):]
-        full = f"{mats}/{rel}"
-
-        return full if os.path.exists(full) else None
+        return f"{mats}/{rel}"
 
     # Absolute path
     if os.path.isabs(clean):
-        return clean if os.path.exists(clean) else None
+        return clean
 
     # Mod-local or relative
-    full = f"{main_i3d_dir}/{clean}"
-    return full if os.path.exists(full) else None
+    return f"{main_i3d_dir}/{clean}"
+
+def find_main_i3d():
+    main_i3d_dir = PATHS["main_i3d_dir"].replace("\\", "/")
+    i3d_files = glob.glob(f"{main_i3d_dir}/*.i3d")
+    if not i3d_files:
+        raise RuntimeError("[ERROR] No main I3D found.")
+    return i3d_files[0]
 
 def find_i3d_files():
     files = []
@@ -159,6 +198,204 @@ def parse_files_section(i3d_path):
         if file_id and filename:
             results.append((file_id, filename))
     return results
+
+def png_this(abs_path, prefer_dds=False, prefer_i3d=False, force_dds=False):
+    # XML fast-path
+    if abs_path.lower().endswith(".xml"):
+        if os.path.isfile(abs_path):
+            return abs_path, sha1_file(abs_path).lower()
+        return None, None
+
+    # Split extension
+    stem, ext = os.path.splitext(abs_path)
+
+    png_path = stem + ".png"
+    dds_path = stem + ".dds"
+
+    png_sha = sha1_file(png_path).lower() if os.path.isfile(png_path) else None
+    dds_sha = sha1_file(dds_path).lower() if os.path.isfile(dds_path) else None
+
+    # Force DDS
+    if force_dds and dds_sha:
+        return dds_path, dds_sha
+
+    # DDS wins if PNG missing
+    if dds_sha and not png_sha:
+        return dds_path, dds_sha
+
+    # PNG wins if DDS missing
+    if png_sha and not dds_sha:
+        return png_path, png_sha
+
+    # Both exist and match
+    if png_sha and dds_sha and png_sha == dds_sha:
+        return dds_path, dds_sha
+
+    # Conflict
+    if png_sha and dds_sha and png_sha != dds_sha:
+        if prefer_dds:
+            return dds_path, dds_sha
+        if prefer_i3d:
+            return (png_path, png_sha) if ext.lower() == ".png" else (dds_path, dds_sha)
+        return None, None
+
+    # Nothing found
+    return None, None
+
+def stem(path):
+    """Return filename without extension (GIANTS-style)."""
+    path = path.replace("\\", "/")
+    filename = path.rsplit("/", 1)[-1]
+    return filename.split(".", 1)[0].lower()
+
+def lookup_pfk_stem_only(name_or_path, LOCAL_PFK, GLOBAL_PFK):
+    """
+    Lookup PFk by stem-only, preferring local PFk registry first,
+    then falling back to global PFk registry.
+    """
+
+    clean = name_or_path.replace("\\", "/")
+    target = clean.rsplit("/", 1)[-1].split(".", 1)[0].lower()
+
+    # -------------------------------------------------------------
+    # 1. LOCAL PFk lookup (mod-local assets)
+    # -------------------------------------------------------------
+    for PFK_KEY, PFK_INFO in LOCAL_PFK.items():
+        for f in PFK_INFO.get("files", []):
+            f_clean = f.replace("\\", "/")
+            f_stem = f_clean.rsplit("/", 1)[-1].split(".", 1)[0].lower()
+            if f_stem == target:
+                return PFK_KEY
+
+    # -------------------------------------------------------------
+    # 2. GLOBAL PFk lookup (GIANTS + mod-local alternates)
+    # -------------------------------------------------------------
+    for PFK_KEY, PFK_INFO in GLOBAL_PFK.items():
+        for f in PFK_INFO.get("files", []):
+            f_clean = f.replace("\\", "/")
+            f_stem = f_clean.rsplit("/", 1)[-1].split(".", 1)[0].lower()
+            if f_stem == target:
+                return PFK_KEY
+
+    # -------------------------------------------------------------
+    # No match
+    # -------------------------------------------------------------
+    return None
+
+def lookup_pfk_by_base_filename(name_or_path, GLOBAL_PFK):
+    clean = name_or_path.replace("\\", "/")
+    base = clean.rsplit("/", 1)[-1].split(".", 1)[0].lower()
+
+    for PFK_KEY, PFK_INFO in GLOBAL_PFK.items():
+        for f in PFK_INFO.get("files", []):
+            f_clean = f.replace("\\", "/")
+            f_base = f_clean.rsplit("/", 1)[-1].split(".", 1)[0].lower()
+            if f_base == base:
+                return PFK_KEY
+
+    return None
+
+def lookup_pfk_by_path_no_ext(path, GLOBAL_PFK):
+    clean = path.replace("\\", "/").lower()
+    base_path = clean.rsplit(".", 1)[0]
+
+    for PFK_KEY, PFK_INFO in GLOBAL_PFK.items():
+        for f in PFK_INFO.get("files", []):
+            f_clean = f.replace("\\", "/").lower()
+            f_base = f_clean.rsplit(".", 1)[0]
+
+            if f_base == base_path:
+                return PFK_KEY
+
+    return None
+
+def lookup_pfk_by_sha(path, GLOBAL_PFK):
+    _, sha1 = png_this(path)
+
+    if not isinstance(sha1, str):
+        print(f"[SHA WARN] Cannot compute SHA for '{path}'")
+        return None
+
+    for PFK_KEY, PFK_INFO in GLOBAL_PFK.items():
+        pfk_sha = PFK_INFO.get("sha1")
+        if isinstance(pfk_sha, str) and pfk_sha == sha1:
+            return PFK_KEY
+
+    return None
+
+def extract_suffix(name: str):
+    """
+    Extracts a 4-hex-digit suffix from a name.
+    Example: 'chrome__7D11' → '7D11'
+    Example: 'leftFender_A3F9' → 'A3F9'
+    """
+    name = name.strip()
+    m = re.search(r'([0-9A-Fa-f]{4})$', name)
+    return m.group(1).upper() if m else None
+
+def extract_core_name(name: str):
+    """
+    Removes Blender prefix, PMK/PNK suffix, and junk.
+    Returns the descriptive core name.
+    """
+    name = name.strip()
+
+    name = re.sub(r'^\d+(\.\d+)*[-_]', '', name)
+    name = re.sub(r'[_-]{1,2}[0-9A-Fa-f]{4}$', '', name)
+
+    return name.strip()
+
+def resolve_identity(name: str, registry: dict):
+    """
+    Returns (identity_key, core_name).
+    identity_key = PMK or PNK key.
+    core_name = descriptive name without prefix/suffix.
+    """
+
+    suffix = extract_suffix(name)
+    core = extract_core_name(name)
+
+    # 1. Try suffix match
+    if suffix and suffix in registry:
+        return suffix, core
+
+    # 2. Try core name match
+    for key, info in registry.items():
+        if info.get("materialName", "") == core or info.get("nodeName", "") == core:
+            return key, core
+
+    return None, core
+
+def update_registry_name_if_changed(identity_key: str, core_name: str, registry: dict, name_field: str):
+    """
+    Updates registry[name_field] if modder changed descriptive name.
+    name_field = 'materialName' or 'nodeName'
+    """
+
+    stored = registry[identity_key].get(name_field, "")
+    if stored != core_name:
+        registry[identity_key][name_field] = core_name
+        print(f"[INFO] Updated registry {identity_key} {name_field} → '{core_name}'")
+
+def load_pnk_registry():
+    global GLOBAL_PNK
+
+    if os.path.isfile(GLOBAL_PNK_PATH):
+        GLOBAL_PNK = safe_load_registry(GLOBAL_PNK_PATH, "PNKRegistry")
+        return GLOBAL_PNK
+
+    GLOBAL_PNK = {}
+    return GLOBAL_PNK
+
+def load_pmk_registry():
+    global GLOBAL_PMK
+
+    if os.path.isfile(GLOBAL_PMK_PATH):
+        GLOBAL_PMK = safe_load_registry(GLOBAL_PMK_PATH, "PMKRegistry")
+        return GLOBAL_PMK
+
+    GLOBAL_PMK = {}
+    return GLOBAL_PMK
 
 # =============================================================================
 # MAJIK_MAPPER
@@ -377,7 +614,7 @@ def run_majik_mapper():
     parser.add_argument("--raw-i3d", action="store_true",
                         help="Raw I3D dump: write each node in DFS order with no duplicate grouping.")
 
-    args = parser.parse_args([])  # no CLI args from menu; we drive it interactively if needed
+    args = parser.parse_args([])
 
     mode_xml_only = args.xml_only is not None
     mode_remap = args.remap is not None
@@ -467,58 +704,248 @@ def run_majik_mapper():
     print(f"Done. Mode={mode_label}. Output written to {output_file}")
 
 # =============================================================================
-# PFK / PMK / PNK REGISTRY PATHS
+# PFK BUILDER (Clone Hunter)
 # =============================================================================
 
-GLOBAL_PFK_PATH = f"{PATHS['global_yaml_dir']}/pfk_global.yaml"
-LOCAL_PFK_PATH  = f"{PATHS['local_yaml_dir']}/pfk.yaml"
-
-GLOBAL_PMK_PATH = f"{PATHS['global_yaml_dir']}/pmk_global.yaml"
-LOCAL_PMK_PATH  = f"{PATHS['local_yaml_dir']}/pmk.yaml"
-
-# Add these for PNK:
-GLOBAL_PNK_PATH = f"{PATHS['global_yaml_dir']}/pnk_global.yaml"
-LOCAL_PNK_PATH  = f"{PATHS['local_yaml_dir']}/pnk.yaml"
-
-# =============================================================================
-# REGISTRY GLOBALS
-# =============================================================================
-
-global_pfk = {}
-local_pfk  = {}
-
-global_pmk = {}
-local_pmk  = {}
 
 # PFk lookup table for PMK builder
 fileid_to_pfk = {}
-
-# Add these for PNK:
-global_pnk = {}
-local_pnk  = {}
-
-def choose_identity_path(paths):
-    # Priority 1: GIANTS $data (prefer DDS over PNG)
-    data_paths = [p for p in paths if p.startswith("$data")]
-    if data_paths:
-        # If both PNG and DDS exist, choose DDS
-        dds_paths = [p for p in data_paths if p.lower().endswith(".dds")]
-        if dds_paths:
-            return dds_paths[0]
-        return data_paths[0]
-
-    # Priority 2: canonical materials
-    mats_paths = [p for p in paths if p.startswith("$mats")]
-    if mats_paths:
-        return mats_paths[0]
-
-    # Priority 3: local mod files
-    return paths[0]
 
 def pfk_lookup(file_id):
     if file_id not in fileid_to_pfk:
         raise KeyError(f"Unknown fileId {file_id} in PMK builder")
     return fileid_to_pfk[file_id]
+
+def build_pfks():
+    global fileid_to_pfk
+    global GLOBAL_PFK
+    global LOCAL_PFK
+
+    # Track whether we changed the global registry this run
+    global_modified = False
+
+    # Build SHA→PFK lookup from GLOBAL registry
+    sha_to_pfk = {}
+    for pfk, info in GLOBAL_PFK.items():
+        sha = info.get("sha1")
+        if sha:
+            sha_to_pfk[sha] = pfk
+
+    # --- LOCAL PFk SETUP ---
+    LOCAL_PFK = {}  # fresh every run
+    i3d_files = find_i3d_files()
+    print(f"[INFO] Found {len(i3d_files)} I3D file(s) to scan.")
+
+    # Duplicate-hunter tables
+    dupe_table = {}
+    fileid_to_pfk = {}
+    broken_files = []
+
+    # -------------------------------------------------------------------------
+    # SCAN ALL I3Ds
+    # -------------------------------------------------------------------------
+    for i3d_path in i3d_files:
+        rel_i3d = os.path.relpath(i3d_path, PATHS["mod_dir"])
+        print(f"[INFO] Scanning I3D: {rel_i3d}")
+
+        file_entries = parse_files_section(i3d_path)
+
+        for file_id, fname in file_entries:
+            abs_path = resolve_path(fname)
+            logical_path = fname
+
+            if abs_path is None:
+                print(f"[WARN] Cannot resolve path for '{fname}'")
+                continue
+
+            mat_path, sha = png_this(abs_path)
+
+            if sha is None:
+                broken_files.append({
+                    "fileId": file_id,
+                    "filename": fname,
+                    "i3d": rel_i3d,
+                    "path": logical_path
+                })
+                print(f"[WARN] No PNG/DDS/XML found for '{fname}'")
+                continue
+
+            # IDENTICAL DUPLICATE DETECTION
+            if sha in dupe_table:
+                dupe_table[sha].append({
+                    "fileId": file_id,
+                    "filename": fname,
+                    "i3d": rel_i3d,
+                    "path": logical_path
+                })
+                print(f"[WARN] Duplicate detected: '{fname}' (fileId {file_id})")
+                continue
+
+            # FIRST TIME SEEING THIS FILE CONTENT
+            dupe_table[sha] = [{
+                "fileId": file_id,
+                "filename": fname,
+                "i3d": rel_i3d,
+                "path": logical_path
+            }]
+
+            # PFk generation
+            if sha in sha_to_pfk:
+                pfk = sha_to_pfk[sha]
+            else:
+                pfk = pfk_from_sha1(sha)
+                i = 0
+                while pfk in GLOBAL_PFK and GLOBAL_PFK[pfk].get("sha1") != sha:
+                    i += 1
+                    if i + 4 > len(sha):
+                        raise RuntimeError(f"PFK collision resolution failed for SHA {sha}")
+                    pfk = sha[i:i+4].upper()
+                sha_to_pfk[sha] = pfk
+
+            # GLOBAL ENTRY
+            if pfk not in GLOBAL_PFK:
+                entry = GLOBAL_PFK.setdefault(pfk, {"sha1": sha, "files": []})
+                global_modified = True
+            else:
+                entry = GLOBAL_PFK[pfk]
+
+            if entry["sha1"] != sha:
+                raise RuntimeError(f"PFK {pfk} has conflicting SHA1 values!")
+
+            # GLOBAL: only add if not already present
+            if logical_path not in entry["files"]:
+                entry["files"].append(logical_path)
+                global_modified = True
+
+            # LOCAL: same PFK, same uniqueness rule
+            local_entry = LOCAL_PFK.setdefault(pfk, {"sha1": sha, "files": []})
+            if logical_path not in local_entry["files"]:
+                local_entry["files"].append(logical_path)
+
+            fileid_to_pfk[file_id] = pfk
+
+    # -------------------------------------------------------------------------
+    # BUILD DUPLICATE REPORT
+    # -------------------------------------------------------------------------
+    has_dupes = False
+
+    for sha, records in dupe_table.items():
+        if len(records) > 1:
+            if not has_dupes:
+                print("\n\n****************************************")
+                print("***      DUPLICATE FILES DETECTED    ***")
+                print("****************************************\n")
+                has_dupes = True
+
+            print(f"Hash: {sha}")
+            print("Files:")
+            for f in records:
+                print(f"  fileId={f['fileId']} in {f['i3d']}")
+                print(f"    Path: {f['path']}")
+            print("------------------------")
+
+    # -------------------------------------------------------------------------
+    # HANDLE DUPLICATES
+    # -------------------------------------------------------------------------
+    if has_dupes:
+        print("************************************************************")
+        print("***   ⚠️  CRITICAL DUPLICATE TEXTURES — ACTION REQUIRED  ⚠️   ***")
+        print("************************************************************")
+        print("These files are BIT-IDENTICAL.")
+        print("This WILL corrupt PFk/PMK generation.")
+        print("Resolve these duplicates BEFORE running PMK.")
+        print("************************************************************")
+
+        # Save global PFk if we changed it this run
+        if global_modified:
+            save_yaml(GLOBAL_PFK_PATH, {"PFKRegistry": GLOBAL_PFK})
+            print(f"[INFO] Global PFk saved (progress preserved): {GLOBAL_PFK_PATH}")
+
+        return  # <-- END THE PFK BUILD IMMEDIATELY
+    
+    # -------------------------------------------------------------------------
+    # BROKEN FILE PATHS FOUND
+    # -------------------------------------------------------------------------
+    if broken_files:
+        print("\n[ERROR] Broken file entries detected:")
+        for b in broken_files:
+            print(f"  fileId {b['fileId']} → '{b['filename']}' → {b['path']}")
+
+        # Save global PFk if we changed it this run
+        if global_modified:
+            save_yaml(GLOBAL_PFK_PATH, {"PFKRegistry": GLOBAL_PFK})
+            print(f"[INFO] Global PFk saved (progress preserved): {GLOBAL_PFK_PATH}")
+
+        return
+
+    # -------------------------------------------------------------------------
+    # NO DUPES — CONFIRM CONTINUE
+    # -------------------------------------------------------------------------
+    print("\n[INFO] No duplicate textures detected.")
+    print("[INFO] PFk registry is clean.\n")
+
+    print("1. Continue to PMK build")
+    print("2. End PFk build")
+
+    choice = input("> ").strip()
+
+    if choice != "1":
+        print("[INFO] PFk build ended by user choice.")
+
+        # Save global PFk if we changed it this run
+        if global_modified:
+            save_yaml(GLOBAL_PFK_PATH, {"PFKRegistry": GLOBAL_PFK})
+            print(f"[INFO] Global PFk saved (progress preserved): {GLOBAL_PFK_PATH}")
+
+        return  # <-- STOP BEFORE PMK BUILD
+
+    # -------------------------------------------------------------------------
+    # SAVE REGISTRIES (PFK IS CLEAN, USER CONTINUES)
+    # -------------------------------------------------------------------------
+
+    # --- REPAIR GLOBAL USING FINAL LOCAL PFk ---
+    for pfk, info in LOCAL_PFK.items():
+        if pfk not in GLOBAL_PFK:
+            GLOBAL_PFK[pfk] = info
+            global_modified = True
+        else:
+            g_files = GLOBAL_PFK[pfk].setdefault("files", [])
+            for f in info.get("files", []):
+                if f not in g_files:
+                    g_files.append(f)
+                    global_modified = True
+
+    # Normalize all global PFk file lists
+    for pfk, info in GLOBAL_PFK.items():
+        files = info.get("files", [])
+        clean = sorted(set(f.replace("\\", "/") for f in files))
+        info["files"] = clean
+
+    # Normalize local PFk file lists
+    for pfk, info in LOCAL_PFK.items():
+        files = info.get("files", [])
+        clean = sorted(set(f.replace("\\", "/") for f in files))
+        info["files"] = clean
+
+    # Always save global PFk if modified
+    if global_modified:
+        save_yaml(GLOBAL_PFK_PATH, {"PFKRegistry": GLOBAL_PFK})
+        print(f"[INFO] Global PFk saved: {GLOBAL_PFK_PATH}")
+    else:
+        print("[INFO] Global PFk unchanged; no save needed.")
+
+    # Save local PFk only on a clean run (this branch is only reached when clean)
+    save_yaml(LOCAL_PFK_PATH, {"PFKRegistry": LOCAL_PFK})
+    print(f"[INFO] Local PFk saved:  {LOCAL_PFK_PATH}")
+
+    # -------------------------------------------------------------------------
+    # CONTINUE TO PMK BUILD
+    # -------------------------------------------------------------------------
+    build_pmks()
+
+# =============================================================================
+# PMK BUILDER
+# =============================================================================
 
 def build_pmk_identity(material_node, pfk_lookup_func):
     identity = {"parameters": {}}  # always present
@@ -569,8 +996,8 @@ def hash_pmk(identity_blob):
     print(f"[PMK] SHA={sha} initial PMK={pmk}")
 
     i = 0
-    while pmk in global_pmk:
-        existing_sha = global_pmk[pmk]["sha1"]
+    while pmk in GLOBAL_PMK:
+        existing_sha = GLOBAL_PMK[pmk]["sha1"]
 
         if existing_sha == sha:
             print(f"[PMK] DUPLICATE IDENTITY → Reusing PMK {pmk}")
@@ -630,217 +1057,18 @@ def process_material(material_node, pfk_lookup_func, i3d_path):
 
     return pmk_hash, entry
 
-def build_pfks():
-    global fileid_to_pfk
-    global global_pfk
-    global local_pfk
-
-    # --- GLOBAL PFk SETUP ---
-    global_reg = load_yaml(GLOBAL_PFK_PATH)
-    global_pfk = global_reg.setdefault("PFKRegistry", {})
-
-    # Build SHA→PFK lookup from GLOBAL registry
-    sha_to_pfk = {}
-    for pfk, info in global_pfk.items():
-        sha = info.get("sha1")
-        if sha:
-            sha_to_pfk[sha] = pfk
-
-    # --- LOCAL PFk SETUP ---
-    local_pfk = {}  # fresh every run
-
-    i3d_files = find_i3d_files()
-    print(f"[INFO] Found {len(i3d_files)} I3D file(s) to scan.")
-
-    # Duplicate-hunter tables
-    hash_table = {}      # sha1 -> list of file records
-    fileid_to_pfk = {}   # reset mapping for this run
-
-    # -------------------------------------------------------------------------
-    # SCAN ALL I3Ds
-    # -------------------------------------------------------------------------
-    for i3d_path in i3d_files:
-        rel_i3d = os.path.relpath(i3d_path, PATHS["mod_dir"])
-        print(f"[INFO] Scanning I3D: {rel_i3d}")
-
-        file_entries = parse_files_section(i3d_path)
-
-        for file_id, fname in file_entries:
-            abs_path = resolve_path(fname)
-            logical_path = fname
-
-            if abs_path is None:
-                print(f"[WARN] Cannot resolve path for '{fname}'")
-                continue
-
-            tex_path, sha = png_this(abs_path)
-
-            if sha is None:
-                print(f"[WARN] No PNG/DDS/XML found for '{fname}'")
-                continue
-
-            # IDENTICAL DUPLICATE DETECTION
-            if sha in hash_table:
-                hash_table[sha].append({
-                    "fileId": file_id,
-                    "filename": fname,
-                    "i3d": rel_i3d,
-                    "path": logical_path
-                })
-                print(f"[WARN] Duplicate detected: '{fname}' (fileId {file_id})")
-                continue
-
-            # FIRST TIME SEEING THIS FILE CONTENT
-            hash_table[sha] = [{
-                "fileId": file_id,
-                "filename": fname,
-                "i3d": rel_i3d,
-                "path": logical_path
-            }]
-
-            # PFk generation
-            if sha in sha_to_pfk:
-                pfk = sha_to_pfk[sha]
-            else:
-                pfk = pfk_from_sha1(sha)
-                i = 0
-                while pfk in global_pfk and global_pfk[pfk].get("sha1") != sha:
-                    i += 1
-                    if i + 4 > len(sha):
-                        raise RuntimeError(f"PFK collision resolution failed for SHA {sha}")
-                    pfk = sha[i:i+4].upper()
-                sha_to_pfk[sha] = pfk
-
-            entry = global_pfk.setdefault(pfk, {"sha1": sha, "files": []})
-
-            if entry["sha1"] != sha:
-                raise RuntimeError(f"PFK {pfk} has conflicting SHA1 values!")
-
-            # GLOBAL: only add if not already present
-            if logical_path not in entry["files"]:
-                entry["files"].append(logical_path)
-
-            # LOCAL: same PFK, same uniqueness rule
-            local_entry = local_pfk.setdefault(pfk, {"sha1": sha, "files": []})
-            if logical_path not in local_entry["files"]:
-                local_entry["files"].append(logical_path)
-
-            fileid_to_pfk[file_id] = pfk
-
-    # -------------------------------------------------------------------------
-    # BUILD DUPLICATE REPORT
-    # -------------------------------------------------------------------------
-    has_dupes = False
-
-    for sha, records in hash_table.items():
-        if len(records) > 1:
-            if not has_dupes:
-                print("\n\n****************************************")
-                print("***      DUPLICATE FILES DETECTED    ***")
-                print("****************************************\n")
-                has_dupes = True
-
-            print(f"Hash: {sha}")
-            print("Files:")
-            for f in records:
-                print(f"  fileId={f['fileId']} in {f['i3d']}")
-                print(f"    Path: {f['path']}")
-            print("------------------------")
-
-    # -------------------------------------------------------------------------
-    # HANDLE DUPLICATES
-    # -------------------------------------------------------------------------
-    if has_dupes:
-        print("************************************************************")
-        print("***   ⚠️  CRITICAL DUPLICATE TEXTURES — ACTION REQUIRED  ⚠️   ***")
-        print("************************************************************")
-        print("These files are BIT-IDENTICAL.")
-        print("This WILL corrupt PFk/PMK generation.")
-        print("Resolve these duplicates BEFORE running PMK.")
-        print("************************************************************")
-        return  # <-- END THE PFK BUILD IMMEDIATELY
-
-    # -------------------------------------------------------------------------
-    # NO DUPES — CONFIRM CONTINUE
-    # -------------------------------------------------------------------------
-    print("\n[INFO] No duplicate textures detected.")
-    print("[INFO] PFk registry is clean.\n")
-
-    print("1. Continue to PMK build")
-    print("2. End PFk build")
-
-    choice = input("> ").strip()
-
-    if choice != "1":
-        print("[INFO] PFk build ended by user choice.")
-        return  # <-- STOP BEFORE PMK BUILD
-
-    # -------------------------------------------------------------------------
-    # SAVE REGISTRIES (PFK IS CLEAN)
-    # -------------------------------------------------------------------------
-
-    # --- REPAIR GLOBAL USING FINAL LOCAL PFk ---
-    for pfk, info in local_pfk.items():
-        if pfk not in global_pfk:
-            global_pfk[pfk] = info
-        else:
-            g_files = global_pfk[pfk].setdefault("files", [])
-            for f in info.get("files", []):
-                if f not in g_files:
-                    g_files.append(f)
-
-    # Normalize all global PFk file lists
-    for pfk, info in global_pfk.items():
-        files = info.get("files", [])
-        clean = sorted(set(f.replace("\\", "/") for f in files))
-        info["files"] = clean
-
-    # Normalize local PFk file lists
-    for pfk, info in local_pfk.items():
-        files = info.get("files", [])
-        clean = sorted(set(f.replace("\\", "/") for f in files))
-        info["files"] = clean
-
-    save_yaml(GLOBAL_PFK_PATH, global_reg)
-    save_yaml(LOCAL_PFK_PATH, {"PFKRegistry": local_pfk})
-
-    print(f"[INFO] Global PFk saved: {GLOBAL_PFK_PATH}")
-    print(f"[INFO] Local PFk saved:  {LOCAL_PFK_PATH}")
-
-    # -------------------------------------------------------------------------
-    # CONTINUE TO PMK BUILD
-    # -------------------------------------------------------------------------
-    build_pmks()
-
 def build_pmks():
-    global global_pmk
-    global local_pmk
+    global GLOBAL_PMK
+    global LOCAL_PMK
+    global GIANTS_PMK
 
     print("[INFO] Building PMKs...")
 
     # ---------------------------------------------------------
-    # GIANTS PMK SETUP (authoritative GIANTS fingerprints)
-    # ---------------------------------------------------------
-    if os.path.isfile(GIANTS_PMK_PATH):
-        giants_reg = load_yaml(GIANTS_PMK_PATH)
-        giants_pmk = giants_reg.get("PMKRegistry", {})
-    else:
-        giants_pmk = {}  # should never happen, but safe fallback
-
-    # ---------------------------------------------------------
-    # GLOBAL PMK SETUP (persistent)
-    # ---------------------------------------------------------
-    if os.path.isfile(GLOBAL_PMK_PATH):
-        global_reg = load_yaml(GLOBAL_PMK_PATH)
-    else:
-        global_reg = {"PMKRegistry": {}}
-
-    global_pmk = global_reg.setdefault("PMKRegistry", {})
-
-    # ---------------------------------------------------------
     # LOCAL PMK SETUP (fresh every run)
     # ---------------------------------------------------------
-    local_pmk = {}      # fresh, do NOT load old YAML
+
+    LOCAL_PMK = {}      # fresh, do NOT load old YAML
     pmk_registry = {}   # this run only
 
     # ---------------------------------------------------------
@@ -861,7 +1089,7 @@ def build_pmks():
             pmk_registry[pmk_hash] = entry
 
             # Local PMK (fresh)
-            local_pmk[pmk_hash] = entry
+            LOCAL_PMK[pmk_hash] = entry
 
             print(f"[INFO] PMK {pmk_hash} for material {entry['materialName']}")
 
@@ -925,37 +1153,36 @@ def build_pmks():
                 print(f"PMK {pmk} appears more than once.")
         print("\nPMK generation aborted. Fix these issues and rerun.")
         print("************************************************************\n")
-        return  # <-- STOP IMMEDIATELY, DO NOT SAVE ANYTHING
+        return
 
     # ---------------------------------------------------------
     # NO DUPES — MERGE LOCAL → GLOBAL
     # ---------------------------------------------------------
-    for pmk_hash, entry in local_pmk.items():
+    for pmk_hash, entry in LOCAL_PMK.items():
 
         # 1. GIANTS PMK?  (skip logging globally)
-        if pmk_hash in giants_pmk:
+        if pmk_hash in GIANTS_PMK:
             continue
 
         # 2. Already known mod material?  (skip logging globally)
-        if pmk_hash in global_pmk:
-            # merge filePaths only
-            g_paths = global_pmk[pmk_hash].setdefault("filePaths", [])
+        if pmk_hash in GLOBAL_PMK:
+            g_paths = GLOBAL_PMK[pmk_hash].setdefault("filePaths", [])
             for p in entry.get("filePaths", []):
                 if p not in g_paths:
                     g_paths.append(p)
             continue
 
         # 3. NEW mod-origin material → add to global PMK
-        global_pmk[pmk_hash] = entry
+        GLOBAL_PMK[pmk_hash] = entry
 
         # 4. Merge filePaths only (dedupe)
-        paths = global_pmk[pmk_hash].setdefault("filePaths", [])
+        paths = GLOBAL_PMK[pmk_hash].setdefault("filePaths", [])
         for p in entry.get("filePaths", []):
             if p not in paths:
                 paths.append(p)
-    
+
     # Normalize filePaths only
-    for pmk, info in global_pmk.items():
+    for pmk, info in GLOBAL_PMK.items():
         paths = info.get("filePaths", [])
         if isinstance(paths, list):
             info["filePaths"] = sorted(set(p.replace("\\", "/") for p in paths))
@@ -963,36 +1190,42 @@ def build_pmks():
     # ---------------------------------------------------------
     # SAVE REGISTRIES
     # ---------------------------------------------------------
-    save_yaml(LOCAL_PMK_PATH, {"PMKRegistry": local_pmk})
-    save_yaml(GLOBAL_PMK_PATH, global_reg)
+    save_yaml(LOCAL_PMK_PATH, {"PMKRegistry": LOCAL_PMK})
+    save_yaml(GLOBAL_PMK_PATH, {"PMKRegistry": GLOBAL_PMK})
 
     print(f"[INFO] Local PMK saved:  {LOCAL_PMK_PATH}")
     print(f"[INFO] Global PMK saved: {GLOBAL_PMK_PATH}")
 
-    return
+def pmk_lookup(mid):
+    # GLOBAL PMKs first (mod-origin)
+    if mid in GLOBAL_PMK:
+        return GLOBAL_PMK[mid]
+
+    # GIANTS PMKs second (base-game)
+    if mid in GIANTS_PMK:
+        return GIANTS_PMK[mid]
+
+    # Nothing found → fatal
+    raise RuntimeError(f"Missing PMK for materialId {mid}")
 
 # =============================================================================
-# PNK v2 builder (permanent random IDs + slotCount + PMKs)
+# PNK builder v2
 # =============================================================================
-
-import secrets
 
 def build_pnks_v2():
     print("[INFO] Building PNK v2...")
 
-    # Load existing registries
-    global_reg = load_yaml(GLOBAL_PNK_PATH)
-    local_reg  = load_yaml(LOCAL_PNK_PATH)
+    global GLOBAL_PNK
+    global LOCAL_PNK
+    global GLOBAL_PMK
 
-    if "PNKRegistry" not in global_reg:
-        global_reg["PNKRegistry"] = {}
-    if "PNKRegistry" not in local_reg:
-        local_reg["PNKRegistry"] = {}
+    GLOBAL_PNK = safe_load_registry(GLOBAL_PNK_PATH, "PNKRegistry")
+    LOCAL_PNK  = safe_load_registry(LOCAL_PNK_PATH, "PNKRegistry")
+    GLOBAL_PMK = safe_load_registry(GLOBAL_PMK_PATH, "PMKRegistry")
 
-    gpnk = global_reg["PNKRegistry"]
-    lpnk = local_reg["PNKRegistry"]
+    gpnk = GLOBAL_PNK
+    lpnk = LOCAL_PNK
 
-    # Locate main I3D
     main_i3d_dir = PATHS["main_i3d_dir"]
     i3d_files = glob.glob(os.path.join(main_i3d_dir, "*.i3d"))
     if not i3d_files:
@@ -1012,13 +1245,13 @@ def build_pnks_v2():
     # -------------------------------------------------------------------------
     records = []
 
-    def walk(node, path):
+    def walk_node(node, path):
         records.append({"node": node, "path": path})
         children = list(node)
         for index, child in enumerate(children):
-            walk(child, path + [index])
+            walk_node(child, path + [index])
 
-    walk(scene, [])
+    walk_node(scene, [])
 
     # -------------------------------------------------------------------------
     # Pass 2: assign PNKs (short) + permanent IDs (long)
@@ -1033,30 +1266,26 @@ def build_pnks_v2():
         name = node.attrib.get("name", "")
         path_str = compact_path(path)
 
-        # Determine slotCount + PMKs
         mat_ids = node.attrib.get("materialIds", "")
         if mat_ids.strip():
             raw_list = mat_ids.split(",")
             slot_count = len(raw_list)
 
-            # PMKs are 4-digit hex, not materialIds
             pmks = []
             for mid in raw_list:
                 mid = mid.strip()
-                pmk = pmk_lookup(mid)  # <-- your PMK lookup function
+                pmk = pmk_lookup(mid)
                 pmks.append(pmk)
         else:
             slot_count = 0
             pmks = []
 
-        # Try to find an existing entry by name+path
         existing_pnk = None
         for pnk_key, entry in gpnk.items():
             if entry.get("name") == name and entry.get("path") == path_str:
                 existing_pnk = pnk_key
                 break
 
-        # If no existing PNK, generate new permanent ID + short PNK
         if existing_pnk:
             pnk = existing_pnk
             id40 = gpnk[pnk]["id"]
@@ -1064,7 +1293,6 @@ def build_pnks_v2():
             id40 = secrets.token_hex(20).upper()   # permanent 160-bit ID
             pnk = id40[:4]                         # short label
 
-            # Collision sliding window
             i = 0
             while pnk in gpnk:
                 i += 1
@@ -1115,8 +1343,8 @@ def build_pnks_v2():
     # -------------------------------------------------------------------------
     # Save registries and report
     # -------------------------------------------------------------------------
-    save_yaml(GLOBAL_PNK_PATH, global_reg)
-    save_yaml(LOCAL_PNK_PATH, local_reg)
+    save_yaml(GLOBAL_PNK_PATH, {"PNKRegistry": GLOBAL_PNK})
+    save_yaml(LOCAL_PNK_PATH,  {"PNKRegistry": LOCAL_PNK})
 
     report_path = os.path.join(PATHS["node_sync_dir"], "pnk_report_v2.txt")
     os.makedirs(PATHS["node_sync_dir"], exist_ok=True)
@@ -1196,14 +1424,16 @@ def patch_new_file(new_path: str, out_path: str, materials_by_core: dict):
             fout.write(line)
 
 def run_material_sync():
+    global GLOBAL_PMK
+    global GIANTS_PMK
+    global pmk_lookup
+
     print("Building material map from", OLD_FILE)
     materials_by_core = build_material_map(OLD_FILE)
     print(f"Found {len(materials_by_core)} shape material mappings.")
     print("Patching", NEW_FILE, "->", OUT_FILE)
     patch_new_file(NEW_FILE, OUT_FILE, materials_by_core)
     print("Done. Output written to", OUT_FILE)
-    # --- Collect and print all materialIds used in patched.i3d only ---
-    import re
 
     material_set = set()
 
@@ -1222,7 +1452,13 @@ def run_material_sync():
         print(mid)
     print(f"\nTotal materials: {len(material_set)}\n")
 
+# =============================================================================
+# GLOBAL PFK BUILDERS (GIANTS data + mats)
+# =============================================================================
+
 def scan_giants_data_folder():
+    global GLOBAL_PFK
+
     print("\n=== SCAN GIANTS DATA FOLDER (GLOBAL PFK BUILDER) ===")
 
     data_root = GAME_DATA_ROOT
@@ -1230,24 +1466,20 @@ def scan_giants_data_folder():
         print(f"[ERROR] GAME_DATA_ROOT does not exist: {data_root}")
         return
 
-    # Load existing global PFk registry
-    global_reg = load_yaml(GLOBAL_PFK_PATH)
-    if "PFKRegistry" not in global_reg:
-        global_reg["PFKRegistry"] = {}
-    global_pfk = global_reg["PFKRegistry"]
+    GLOBAL_PFK = safe_load_registry(GLOBAL_PFK_PATH, "PFKRegistry")
+    global_pfk = GLOBAL_PFK
 
     sha_to_pfk = {info.get("sha1"): pfk for pfk, info in global_pfk.items() if "sha1" in info}
 
-    # Duplicate detection table
     hash_table = defaultdict(list)
 
     print(f"[INFO] Traversing GIANTS data folder: {data_root}")
     count = 0
 
-    for root, dirs, files in os.walk(data_root):
+    for root_dir, dirs, files in os.walk(data_root):
         for fname in files:
 
-            abs_path = f"{root}/{fname}"
+            abs_path = f"{root_dir}/{fname}"
             rel_path = abs_path[len(data_root)+1:]
             logical_path = f"$data/{rel_path}"
 
@@ -1272,10 +1504,8 @@ def scan_giants_data_folder():
                 print(f"[WARN] Failed to hash {abs_path}: {e}")
                 continue
 
-            # Duplicate detection
             hash_table[sha].append(logical_path)
 
-            # PFk assignment
             if sha in sha_to_pfk:
                 pfk = sha_to_pfk[sha]
             else:
@@ -1288,23 +1518,22 @@ def scan_giants_data_folder():
                     pfk = sha[i:i+4].upper()
                 sha_to_pfk[sha] = pfk
 
-            # NEW FORMAT: accumulate all file paths
             entry = global_pfk.setdefault(pfk, {"sha1": sha, "files": []})
 
-            # Safety check
             if entry["sha1"] != sha:
                 raise RuntimeError(f"PFK {pfk} has conflicting SHA1 values!")
 
-            # Add this file path
             entry["files"].append(logical_path)
 
-    save_yaml(GLOBAL_PFK_PATH, global_reg)
+    save_yaml(GLOBAL_PFK_PATH, {"PFKRegistry": global_pfk})
 
     print(f"[INFO] Global PFk updated: {GLOBAL_PFK_PATH}")
     print(f"[INFO] Unique SHA1 count: {len(sha_to_pfk)}")
     print("[DONE] GIANTS data folder scan complete.\n")
 
 def scan_mats_folder():
+    global GLOBAL_PFK
+
     print("\n=== SCAN CUSTOM MATS FOLDER (GLOBAL PFK BUILDER) ===")
 
     mats_root = PATHS["global_mats_dir"]
@@ -1312,13 +1541,9 @@ def scan_mats_folder():
         print(f"[ERROR] Mats folder does not exist: {os.path.abspath(mats_root)}")
         return
 
-    # Load existing global PFk registry
-    global_reg = load_yaml(GLOBAL_PFK_PATH)
-    if "PFKRegistry" not in global_reg:
-        global_reg["PFKRegistry"] = {}
-    global_pfk = global_reg["PFKRegistry"]
+    GLOBAL_PFK = safe_load_registry(GLOBAL_PFK_PATH, "PFKRegistry")
+    global_pfk = GLOBAL_PFK
 
-    # SHA → PFk lookup
     sha_to_pfk = {
         info.get("sha1"): pfk
         for pfk, info in global_pfk.items()
@@ -1329,12 +1554,12 @@ def scan_mats_folder():
 
     print(f"[INFO] Traversing mats folder: {mats_root}")
 
-    for root, dirs, files in os.walk(mats_root):
+    for root_dir, dirs, files in os.walk(mats_root):
         for fname in files:
             if not fname.lower().endswith((".dds", ".png")):
                 continue
 
-            abs_path = f"{root}/{fname}"
+            abs_path = f"{root_dir}/{fname}"
             rel_path = abs_path[len(mats_root)+1:]
             logical_path = f"$mats/{rel_path}"
 
@@ -1346,12 +1571,10 @@ def scan_mats_folder():
 
             hash_table[sha].append(logical_path)
 
-            # Existing PFk?
             if sha in sha_to_pfk:
                 pfk = sha_to_pfk[sha]
                 entry = global_pfk.get(pfk)
 
-                # If entry is old format, convert it
                 if "path" in entry:
                     old_path = entry["path"]
                     entry["files"] = [old_path]
@@ -1374,7 +1597,6 @@ def scan_mats_folder():
                     entry["files"] = [logical_path]
 
             else:
-                # New PFk
                 pfk = pfk_from_sha1(sha)
                 i = 0
                 while pfk in global_pfk and global_pfk[pfk].get("sha1") != sha:
@@ -1390,7 +1612,7 @@ def scan_mats_folder():
                     "files": [logical_path]
                 }
 
-    save_yaml(GLOBAL_PFK_PATH, global_reg)
+    save_yaml(GLOBAL_PFK_PATH, {"PFKRegistry": global_pfk})
 
     print(f"[INFO] Mats PFk updated: {GLOBAL_PFK_PATH}")
     print("[DONE] Mats folder scan complete.\n")
@@ -1399,31 +1621,9 @@ def scan_mats_folder():
 # GIANTS PMK GLOBAL BUILDER
 # =============================================================================
 
-GIANTS_PMK_PATH = os.path.join(PATHS["global_yaml_dir"], "pmk_giants.yaml")
-GIANTS_DUPES_PATH = os.path.join(PATHS["global_yaml_dir"], "pfk_data_dupes.txt")
-
-def load_dupe_map(dupe_file_path):
-    dupe_map = defaultdict(list)
-
-    if not os.path.isfile(dupe_file_path):
-        return dupe_map
-
-    with open(dupe_file_path, "r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-
-            if line.startswith("$"):
-                line = line.replace("\\", "/")
-                base = stem(line)
-                dupe_map[base].append(line)
-
-    return dupe_map
-
 def build_giants_pmks():
     """
-    Scan GIANTS $data I3Ds, resolve fileIds to PFks using global PFk + dupes,
+    Scan GIANTS $data I3Ds, resolve fileIds to PFks using global PFk,
     build PMKs, and write pmk_giants.yaml (PMKRegistry).
     """
     print("\n=== BUILD GIANTS PMK GLOBAL ===")
@@ -1433,30 +1633,22 @@ def build_giants_pmks():
         print(f"[ERROR] GAME_DATA_ROOT does not exist: {data_root}")
         return
 
-    # Load global PFk registry (REQUIRED)
-    global_pfk_reg = load_yaml(GLOBAL_PFK_PATH)
-    if "PFKRegistry" not in global_pfk_reg:
-        print(f"[FATAL] Global PFKRegistry missing: {GLOBAL_PFK_PATH}")
+    global_pfk = safe_load_registry(GLOBAL_PFK_PATH, "PFKRegistry")
+    if not global_pfk:
+        print(f"[FATAL] Global PFKRegistry missing or empty: {GLOBAL_PFK_PATH}")
         print("[FATAL] Cannot continue GIANTS scan without global PFKs.")
-        return  # Hard stop — no point scanning anything
+        return
 
-    global_pfk = global_pfk_reg["PFKRegistry"]
-
-    # Load existing GIANTS PMK registry (optional)
     giants_pmk_reg = load_yaml(GIANTS_PMK_PATH)
     if "PMKRegistry" not in giants_pmk_reg:
         giants_pmk_reg["PMKRegistry"] = {}
     giants_pmk = giants_pmk_reg["PMKRegistry"]
 
-    # Load dupes (optional but helpful)
-    dupe_map = load_dupe_map(GIANTS_DUPES_PATH)
-
-    # Collect all GIANTS I3Ds
     giants_i3d_files = []
-    for root, dirs, files in os.walk(data_root):
+    for root_dir, dirs, files in os.walk(data_root):
         for fname in files:
             if fname.lower().endswith(".i3d"):
-                giants_i3d_files.append(f"{root}/{fname}")
+                giants_i3d_files.append(f"{root_dir}/{fname}")
 
     print(f"[INFO] Found {len(giants_i3d_files)} GIANTS I3D file(s).")
 
@@ -1476,7 +1668,6 @@ def build_giants_pmks():
             logical_path = fname
             lookup_path = abs_path
 
-
             pfk = lookup_pfk_by_sha(lookup_path, global_pfk)
 
             if pfk is None:
@@ -1488,7 +1679,6 @@ def build_giants_pmks():
         def safe_pfk_lookup(fid):
             return fileid_to_pfk_local.get(fid, "????")
 
-        # Parse materials
         tree = ET.parse(i3d_path)
         root = tree.getroot()
 
@@ -1496,22 +1686,18 @@ def build_giants_pmks():
             total_materials += 1
             pmk_hash, entry = process_material(mat, safe_pfk_lookup, i3d_path)
 
-            # NEW BEHAVIOR: skip broken PMKs, continue scanning
             if pmk_hash is None:
                 continue
 
-            # If this PMK already exists with same sha1, reuse
             if pmk_hash in giants_pmk:
                 existing_sha = giants_pmk[pmk_hash].get("sha1")
                 if existing_sha == entry["sha1"]:
-                    # Deduped file path logging
                     paths = giants_pmk[pmk_hash].setdefault("filePaths", [])
                     if i3d_path not in paths:
                         paths.append(i3d_path)
 
                     print(f"[INFO] GIANTS PMK {pmk_hash} already exists for {entry['materialName']} — added path: {i3d_path}")
                     continue
-
 
             giants_pmk[pmk_hash] = entry
             total_pmks += 1
@@ -1522,18 +1708,16 @@ def build_giants_pmks():
     print(f"Total GIANTS PMKs added:       {total_pmks}")
     print("====================================================\n")
 
-    # Save GIANTS PMK registry
     save_yaml(GIANTS_PMK_PATH, giants_pmk_reg)
     print(f"[INFO] GIANTS PMK saved: {GIANTS_PMK_PATH}")
 
 # =============================================================================
-# I3D SUMMARY TOOL (Human‑Readable, PMK Extracted From Name)
+# I3D SUMMARY TOOL
 # =============================================================================
 
 def summarize_i3d_human(i3d_path):
     print(f"\n=== I3D SUMMARY (Human View): {i3d_path} ===\n")
 
-    # Parse I3D
     tree = ET.parse(i3d_path)
     root = tree.getroot()
 
@@ -1545,10 +1729,9 @@ def summarize_i3d_human(i3d_path):
     file_entries = parse_files_section(i3d_path)
 
     for file_id, fname in file_entries:
-        # Resolve path for display only
-        abs_path, logical_path = resolve_path(fname)
+        abs_path = resolve_path(fname)
+        logical_path = fname
 
-        # NEW: PFk lookup ONLY by fileId
         pfk = fileid_to_pfk.get(file_id, "????")
 
         print(f"  {file_id} → {pfk}")
@@ -1564,7 +1747,6 @@ def summarize_i3d_human(i3d_path):
         mat_name = mat.attrib.get("name", "").strip()
         mat_id   = mat.attrib.get("materialId", "").strip()
 
-        # Extract PMK from name: "foo__AB12" → "AB12"
         pmk = "????"
         if "__" in mat_name:
             suffix = mat_name.split("__")[-1]
@@ -1585,7 +1767,7 @@ def summarize_i3d_human(i3d_path):
         print("  [ERROR] No <Scene> found.")
         return
 
-    def walk(node, path):
+    def walk_scene(node, path):
         name = node.attrib.get("name", "")
         mat_ids = node.attrib.get("materialIds", "")
 
@@ -1594,7 +1776,6 @@ def summarize_i3d_human(i3d_path):
             for mid in mat_ids.split(","):
                 mid = mid.strip()
 
-                # PMK lookup by materialName suffix ONLY
                 pmk = "????"
                 mat_node = root.find(f".//Material[@id='{mid}']")
                 if mat_node is not None:
@@ -1612,11 +1793,15 @@ def summarize_i3d_human(i3d_path):
             print(f"  {name}, ()")
 
         for i, child in enumerate(list(node)):
-            walk(child, path + [i])
+            walk_scene(child, path + [i])
 
-    walk(scene, [])
+    walk_scene(scene, [])
 
     print("</Scene>\n")
+
+# =============================================================================
+# PATH / MATERIAL ID REWRITE TOOLS
+# =============================================================================
 
 def rewrite_material_ids(i3d_in: str, i3d_out: str, pmk_registry: dict):
     """
@@ -1636,39 +1821,32 @@ def rewrite_material_ids(i3d_in: str, i3d_out: str, pmk_registry: dict):
         for line in fin:
             stripped = line.lstrip()
 
-            # Track <Scene> boundaries
             if "<Scene" in stripped:
                 in_scene = True
             if "</Scene" in stripped:
                 in_scene = False
 
-            # Only modify <Shape> lines inside <Scene>
             if in_scene and "<Shape" in stripped and shape_re.search(stripped):
 
                 mat_match = mat_re.search(stripped)
                 if mat_match:
                     raw = mat_match.group(1).strip()
 
-                    # Split materialIds
                     parts = [p.strip() for p in raw.split(",") if p.strip()]
 
                     resolved = []
                     for p in parts:
-                        # Detect PMK (4 hex chars)
                         if len(p) == 4 and all(c in "0123456789ABCDEFabcdef" for c in p):
-                            # Resolve PMK → materialId
                             if p in pmk_registry:
                                 resolved.append(str(pmk_registry[p]["materialId"]))
                             else:
                                 print(f"[WARN] Unknown PMK {p}, leaving unchanged.")
                                 resolved.append(p)
                         else:
-                            # Already a materialId
                             resolved.append(p)
 
                     new_mat_ids = ",".join(resolved)
 
-                    # Replace in line
                     def repl(m):
                         return f'materialIds="{new_mat_ids}"'
 
@@ -1684,12 +1862,11 @@ def rewrite_i3d_paths(i3d_path):
     - $mats paths are rewritten to textures/ (GE-friendly cheat)
     - mod-local canonical paths remain unchanged
     """
+    global GLOBAL_PFK
 
-    # Load PFk registry and dupe map
-    global_reg = load_yaml(GLOBAL_PFK_PATH)
-    global_pfk = global_reg.get("PFKRegistry", {})
+    GLOBAL_PFK = safe_load_registry(GLOBAL_PFK_PATH, "PFKRegistry")
+    PFK_REGISTRY = GLOBAL_PFK
 
-    # Load the I3D XML
     try:
         tree = ET.parse(i3d_path)
     except Exception as e:
@@ -1703,40 +1880,31 @@ def rewrite_i3d_paths(i3d_path):
         print(f"[ERROR] I3D has no <Files> section: {i3d_path}")
         return
 
-    # Iterate through <Files> entries
     for file_node in files_node:
         i3d_files_filename = file_node.attrib.get("filename")
 
-        # Resolve the filename to full path
         resolved_full_path = resolve_path(i3d_files_filename)
         if resolved_full_path is None:
             print(f"[WARN] Cannot resolve '{i3d_files_filename}' — skipping.")
-            continue  # DO NOT abort the entire rewrite
-
-        # PFk lookup (stem-only)
-        pfk = lookup_pfk_stem_only(resolved_full_path, global_pfk)
-        if not pfk:
             continue
 
-        pfk_info = global_pfk.get(pfk)
-        if not pfk_info:
+        PFK_KEY = lookup_pfk_stem_only(resolved_full_path, {}, PFK_REGISTRY)
+        if not PFK_KEY:
             continue
 
-        canonical_pfks_path = pfk_info.get("path")
+        PFK_INFO = PFK_REGISTRY.get(PFK_KEY)
+        if not PFK_INFO:
+            continue
 
-        # -------------------------------------------------------------
-        # APPLY $mats → textures/ REWRITE
-        # -------------------------------------------------------------
+        canonical_pfks_path = PFK_INFO.get("path")
+
         if canonical_pfks_path.startswith("$mats/"):
-            # GE cannot understand "$mats"
             i3d_rewrite_path = "textures/" + canonical_pfks_path.split("/", 1)[1]
         else:
             i3d_rewrite_path = canonical_pfks_path
 
-        # Rewrite the I3D filename attribute
         file_node.set("filename", i3d_rewrite_path)
 
-    # Save the modified I3D
     tree.write(i3d_path)
     print(f"[OK] Rewrote paths in main I3D: {i3d_path}")
 
@@ -1764,39 +1932,37 @@ def repair_i3d_paths():
             print(f" - {p}")
         return
 
-    # Exactly one I3D → safe to rewrite
     rewrite_i3d_paths(main_i3ds[0])
 
 def check_filename_uniqueness():
     """
     For each filename that maps to multiple PFKs,
     list all paths where that filename occurs.
-    Uses PFK global + dupes file only.
+    Uses PFK global only.
     """
+    global GLOBAL_PFK
 
-    global_reg = load_yaml(GLOBAL_PFK_PATH)
-    pfk_global = global_reg.get("PFKRegistry", {})
+    GLOBAL_PFK = safe_load_registry(GLOBAL_PFK_PATH, "PFKRegistry")
+    PFK_REGISTRY = GLOBAL_PFK
 
-    # filename -> { pfk -> [paths...] }
     filename_map = {}
 
     # -------------------------------------------------------------
     # PASS 1: PFK GLOBAL
     # -------------------------------------------------------------
-    for pfk, info in pfk_global.items():
-        for p in info.get("files", []):
+    for PFK_KEY, PFK_INFO in PFK_REGISTRY.items():
+        for p in PFK_INFO.get("files", []):
             p = p.replace("\\", "/")
             filename = p.rsplit("/", 1)[-1]
 
             filename_map.setdefault(filename, {})
-            filename_map[filename].setdefault(pfk, []).append(p)
+            filename_map[filename].setdefault(PFK_KEY, []).append(p)
 
     # -------------------------------------------------------------
     # REPORT
     # -------------------------------------------------------------
     print("\n=== FILENAME DUPLICATE LOCATION REPORT (PFK-based) ===")
 
-    # Only filenames with multiple PFKs
     collisions = [
         (fn, pfk_dict)
         for fn, pfk_dict in filename_map.items()
@@ -1805,13 +1971,12 @@ def check_filename_uniqueness():
 
     print(f"Total filenames with multiple PFKs: {len(collisions)}\n")
 
-    # Sort by severity (most PFKs first)
     collisions.sort(key=lambda x: len(x[1]), reverse=True)
 
     for filename, pfk_dict in collisions:
         print(f"{filename} ({len(pfk_dict)} PFKs):")
-        for pfk, paths in pfk_dict.items():
-            print(f"  PFK {pfk}:")
+        for PFK_KEY, paths in pfk_dict.items():
+            print(f"  PFK {PFK_KEY}:")
             for p in paths:
                 print(f"    {p}")
         print()
@@ -1820,27 +1985,26 @@ def report_pathname_uniqueness():
     """
     Checks whether any full pathname maps to multiple PFKs.
     This should never happen because paths are unique.
-    Uses PFK global + dupes file only.
+    Uses PFK global only.
     """
+    global GLOBAL_PFK
 
-    global_reg = load_yaml(GLOBAL_PFK_PATH)
-    pfk_global = global_reg.get("PFKRegistry", {})
+    GLOBAL_PFK = safe_load_registry(GLOBAL_PFK_PATH, "PFKRegistry")
+    PFK_REGISTRY = GLOBAL_PFK
 
-
-    # pathname -> set of PFKs
     pathname_map = {}
 
     # -------------------------------------------------------------
     # PASS 1: PFK GLOBAL
     # -------------------------------------------------------------
-    for pfk, info in pfk_global.items():
-        for p in info.get("files", []):
+    for PFK_KEY, PFK_INFO in PFK_REGISTRY.items():
+        for p in PFK_INFO.get("files", []):
             p_clean = p.replace("\\", "/")
 
             if p_clean not in pathname_map:
                 pathname_map[p_clean] = set()
 
-            pathname_map[p_clean].add(pfk)
+            pathname_map[p_clean].add(PFK_KEY)
 
     # -------------------------------------------------------------
     # REPORT
@@ -1863,202 +2027,18 @@ def report_pathname_uniqueness():
     else:
         print("All pathnames map to exactly one PFK. No collisions.")
 
-def stem(path):
-    """Return filename without extension (GIANTS-style)."""
-    path = path.replace("\\", "/")
-    filename = path.rsplit("/", 1)[-1]
-    return filename.split(".", 1)[0].lower()
-
-def lookup_pfk_stem_only(name_or_path, local_pfk, global_pfk):
-    """
-    Lookup PFk by stem-only, preferring local PFk registry first,
-    then falling back to global PFk registry.
-    """
-
-    # Normalize and extract stem (filename without extension)
-    clean = name_or_path.replace("\\", "/")
-    target = clean.rsplit("/", 1)[-1].split(".", 1)[0].lower()
-
-    # -------------------------------------------------------------
-    # 1. LOCAL PFk lookup (mod-local assets)
-    # -------------------------------------------------------------
-    for pfk, info in local_pfk.items():
-        for f in info.get("files", []):
-            f_clean = f.replace("\\", "/")
-            f_stem = f_clean.rsplit("/", 1)[-1].split(".", 1)[0].lower()
-            if f_stem == target:
-                return pfk
-
-    # -------------------------------------------------------------
-    # 2. GLOBAL PFk lookup (GIANTS + mod-local alternates)
-    # -------------------------------------------------------------
-    for pfk, info in global_pfk.items():
-        for f in info.get("files", []):
-            f_clean = f.replace("\\", "/")
-            f_stem = f_clean.rsplit("/", 1)[-1].split(".", 1)[0].lower()
-            if f_stem == target:
-                return pfk
-
-    # -------------------------------------------------------------
-    # No match
-    # -------------------------------------------------------------
-    return None
-
-def lookup_pfk_by_base_filename(name_or_path, global_pfk):
-    # Normalize and extract base filename (no extension)
-    clean = name_or_path.replace("\\", "/")
-    base = clean.rsplit("/", 1)[-1].split(".", 1)[0].lower()
-
-    # Search PFk registry
-    for pfk, info in global_pfk.items():
-        for f in info.get("files", []):
-            f_clean = f.replace("\\", "/")
-            f_base = f_clean.rsplit("/", 1)[-1].split(".", 1)[0].lower()
-            if f_base == base:
-                return pfk
-
-    return None
-
-def lookup_pfk_by_path_no_ext(path, global_pfk):
-    # Normalize and remove extension
-    clean = path.replace("\\", "/").lower()
-    base_path = clean.rsplit(".", 1)[0]
-
-    for pfk, info in global_pfk.items():
-        for f in info.get("files", []):
-            f_clean = f.replace("\\", "/").lower()
-            f_base = f_clean.rsplit(".", 1)[0]
-
-            if f_base == base_path:
-                return pfk
-
-    return None
-
-def lookup_pfk_by_sha(path, global_pfk):
-    # Compute SHA using your PNG/DDS logic
-    _, sha1 = png_this(path)
-
-    # If SHA cannot be computed, THAT is worth warning about
-    if not isinstance(sha1, str):
-        print(f"[SHA WARN] Cannot compute SHA for '{path}'")
-        return None
-
-    # Walk PFk registry
-    for pfk, info in global_pfk.items():
-        pfk_sha = info.get("sha1")
-        if isinstance(pfk_sha, str) and pfk_sha == sha1:
-            return pfk
-
-    # No PFk match — but do NOT warn here
-    return None
-
-def png_this(abs_path, prefer_dds=False, prefer_i3d=False, force_dds=False):
-    # XML fast-path
-    if abs_path.lower().endswith(".xml"):
-        if os.path.isfile(abs_path):
-            return abs_path, sha1_file(abs_path).lower()
-        return None, None
-
-    # Split extension
-    stem, ext = os.path.splitext(abs_path)
-
-    png_path = stem + ".png"
-    dds_path = stem + ".dds"
-
-    png_sha = sha1_file(png_path).lower() if os.path.isfile(png_path) else None
-    dds_sha = sha1_file(dds_path).lower() if os.path.isfile(dds_path) else None
-
-    # Force DDS
-    if force_dds and dds_sha:
-        return dds_path, dds_sha
-
-    # DDS wins if PNG missing
-    if dds_sha and not png_sha:
-        return dds_path, dds_sha
-
-    # PNG wins if DDS missing
-    if png_sha and not dds_sha:
-        return png_path, png_sha
-
-    # Both exist and match
-    if png_sha and dds_sha and png_sha == dds_sha:
-        return dds_path, dds_sha
-
-    # Conflict
-    if png_sha and dds_sha and png_sha != dds_sha:
-        if prefer_dds:
-            return dds_path, dds_sha
-        if prefer_i3d:
-            return (png_path, png_sha) if ext.lower() == ".png" else (dds_path, dds_sha)
-        return None, None
-
-    # Nothing found
-    return None, None
-
-def extract_suffix(name: str):
-    """
-    Extracts a 4-hex-digit suffix from a name.
-    Example: 'chrome__7D11' → '7D11'
-    Example: 'leftFender_A3F9' → 'A3F9'
-    """
-    name = name.strip()
-    m = re.search(r'([0-9A-Fa-f]{4})$', name)
-    return m.group(1).upper() if m else None
-
-def extract_core_name(name: str):
-    """
-    Removes Blender prefix, PMK/PNK suffix, and junk.
-    Returns the descriptive core name.
-    """
-    name = name.strip()
-
-    # Remove Blender prefix: "010.020.030-"
-    name = re.sub(r'^\d+(\.\d+)*[-_]', '', name)
-
-    # Remove PMK/PNK suffix: "__AB12" or "_AB12"
-    name = re.sub(r'[_-]{1,2}[0-9A-Fa-f]{4}$', '', name)
-
-    return name.strip()
-
-def resolve_identity(name: str, registry: dict):
-    """
-    Returns (identity_key, core_name).
-    identity_key = PMK or PNK key.
-    core_name = descriptive name without prefix/suffix.
-    """
-
-    suffix = extract_suffix(name)
-    core = extract_core_name(name)
-
-    # 1. Try suffix match
-    if suffix and suffix in registry:
-        return suffix, core
-
-    # 2. Try core name match
-    for key, info in registry.items():
-        if info.get("materialName", "") == core or info.get("nodeName", "") == core:
-            return key, core
-
-    return None, core
-
-def update_registry_name_if_changed(identity_key: str, core_name: str, registry: dict, name_field: str):
-    """
-    Updates registry[name_field] if modder changed descriptive name.
-    name_field = 'materialName' or 'nodeName'
-    """
-
-    stored = registry[identity_key].get(name_field, "")
-    if stored != core_name:
-        registry[identity_key][name_field] = core_name
-        print(f"[INFO] Updated registry {identity_key} {name_field} → '{core_name}'")
+# =============================================================================
+# PMK/PNK-BASED RENAMERS
+# =============================================================================
 
 def rename_materials_with_pmk():
     print("\n=== MATERIAL RENAME USING PMK SUFFIX ===")
 
-    # Load PMK registry (same as your existing code)
-    pmk_registry = load_pmk_registry()
+    global GLOBAL_PMK
 
-    # Locate main I3D
+    GLOBAL_PMK = safe_load_registry(GLOBAL_PMK_PATH, "PMKRegistry")
+    PMK_REGISTRY = GLOBAL_PMK
+
     main_i3d = find_main_i3d()
     tree = ET.parse(main_i3d)
     root = tree.getroot()
@@ -2070,15 +2050,13 @@ def rename_materials_with_pmk():
         if not raw_name:
             continue
 
-        identity_key, core_name = resolve_identity(raw_name, pmk_registry)
+        identity_key, core_name = resolve_identity(raw_name, PMK_REGISTRY)
         if not identity_key:
             print(f"[WARN] No PMK identity for '{raw_name}'")
             continue
 
-        # Update registry if descriptive name changed
-        update_registry_name_if_changed(identity_key, core_name, pmk_registry, "materialName")
+        update_registry_name_if_changed(identity_key, core_name, PMK_REGISTRY, "materialName")
 
-        # Build new name with suffix
         new_name = f"{core_name}__{identity_key}"
 
         mat.set("name", new_name)
@@ -2088,7 +2066,10 @@ def rename_materials_with_pmk():
 def rename_nodes_with_pnk():
     print("\n=== NODE RENAME USING PNK SUFFIX ===")
 
-    pnk_registry = load_pnk_registry()
+    global GLOBAL_PNK
+
+    GLOBAL_PNK = safe_load_registry(GLOBAL_PNK_PATH, "PNKRegistry")
+    PNK_REGISTRY = GLOBAL_PNK
 
     main_i3d = find_main_i3d()
     tree = ET.parse(main_i3d)
@@ -2101,12 +2082,12 @@ def rename_nodes_with_pnk():
         if not raw_name:
             continue
 
-        identity_key, core_name = resolve_identity(raw_name, pnk_registry)
+        identity_key, core_name = resolve_identity(raw_name, PNK_REGISTRY)
         if not identity_key:
             print(f"[WARN] No PNK identity for '{raw_name}'")
             continue
 
-        update_registry_name_if_changed(identity_key, core_name, pnk_registry, "nodeName")
+        update_registry_name_if_changed(identity_key, core_name, PNK_REGISTRY, "nodeName")
 
         new_name = f"{core_name}_{identity_key}"
 
@@ -2273,3 +2254,4 @@ def menu():
 
 if __name__ == "__main__":
     menu()
+```
