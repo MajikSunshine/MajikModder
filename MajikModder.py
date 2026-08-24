@@ -145,26 +145,57 @@ def normalize_value(val):
     return val
 
 def resolve_path(filename):
+    """
+    Resolve an I3D <File filename="..."> reference into an absolute filesystem path.
+    This function follows the strict rules you established for path resolution:
+    RULES:
+    1. "$data/" paths always point into the base‑game data directory (GAME_DATA_ROOT).
+       These are never mod-local and never rewritten.
+    2. "$mats/" paths always point into the mod’s _assets/mats directory.
+       This is your custom namespace for material sync assets.
+    3. Absolute paths (starting with a drive letter or leading slash) are returned as-is.
+       No normalization, no rewriting, no guessing.
+    4. Everything else is treated as a mod-local relative path.
+       These are resolved relative to the main I3D directory (PATHS["main_i3d_dir"]).
+    NOTES:
+    - Backslashes are normalized to forward slashes before processing.
+    - This function does NOT check whether the returned path exists.
+      Existence checks are handled by png_this() and the PFK builder.
+    - This function does NOT attempt extension correction (.png/.dds/.xml).
+      That is also handled by png_this().
+    """
+
     global mats
     main_i3d_dir = PATHS["main_i3d_dir"]
+
+    # Normalize slashes for consistency
     clean = filename.replace("\\", "/")
 
-    # $data/
+    # ------------------------------------------------------------------
+    # 1. Base-game data path: "$data/"
+    # ------------------------------------------------------------------
     if clean.startswith("$data/"):
         rel = clean[len("$data/"):]
         return f"{GAME_DATA_ROOT}/{rel}"
 
-    # $mats/
+    # ------------------------------------------------------------------
+    # 2. Mod material sync path: "$mats/"
+    # ------------------------------------------------------------------
     if clean.startswith("$mats/"):
         rel = clean[len("$mats/"):]
         return f"{mats}/{rel}"
 
-    # Absolute path
+    # ------------------------------------------------------------------
+    # 3. Absolute filesystem path (drive letter or leading slash)
+    # ------------------------------------------------------------------
     if os.path.isabs(clean):
         return clean
 
-    # Mod-local or relative
+    # ------------------------------------------------------------------
+    # 4. Mod-local relative path (default case)
+    # ------------------------------------------------------------------
     return f"{main_i3d_dir}/{clean}"
+
 
 def find_main_i3d():
     main_i3d_dir = PATHS["main_i3d_dir"].replace("\\", "/")
@@ -396,6 +427,165 @@ def load_pmk_registry():
 
     GLOBAL_PMK = {}
     return GLOBAL_PMK
+
+def read_i3d_element(i3d_path, element_name, path_string=None, record_flag=False):
+    """
+    Centralized I3D traversal engine.
+    Returns:
+        - nodes (list)
+        - raw paths (list of lists)
+        - optional records (list of dicts)
+
+    Path formats supported:
+        "0>5"
+        "0>0|5"
+        "0>x"
+        "0>x-r"
+        "0|x -r"   (terminal-friendly)
+    """
+
+    # ------------------------------------------------------------
+    # Load XML
+    # ------------------------------------------------------------
+    tree = ET.parse(i3d_path)
+    root = tree.getroot()
+
+    # Find the requested element (Scene, Files, Materials, etc.)
+    element = root.find(element_name)
+    if element is None:
+        return []
+
+    # ------------------------------------------------------------
+    # If no path is given, return the whole element
+    # ------------------------------------------------------------
+    if path_string is None:
+        if record_flag:
+            return [{"node": element, "path": []}]
+        return [element]
+
+    # ------------------------------------------------------------
+    # Normalize path string
+    # ------------------------------------------------------------
+    ps = path_string.replace(" ", "")  # allow "x -r"
+
+    recursive = False
+    if ps.endswith("-r"):
+        recursive = True
+        ps = ps[:-2]  # strip "-r"
+
+    # Split root prefix if present
+    if ">" in ps:
+        root_prefix, remainder = ps.split(">", 1)
+    else:
+        root_prefix, remainder = "0", ps
+
+    # Split levels
+    level_parts = remainder.split("|")
+
+    # Convert levels into usable form
+    parsed_levels = []
+    for part in level_parts:
+        if part == "x":
+            parsed_levels.append("x")
+        else:
+            parsed_levels.append(int(part))
+
+    # ------------------------------------------------------------
+    # Navigate to starting node
+    # ------------------------------------------------------------
+    current_node = element
+    start_level = parsed_levels[0]
+
+    results = []          # list of nodes
+    raw_paths = []        # list of raw paths
+
+    # Helper: collect subtree if recursive
+    def collect_subtree(node, base_path):
+        stack = [(node, base_path)]
+        while stack:
+            n, p = stack.pop()
+            results.append(n)
+            raw_paths.append(p)
+            for idx, child in enumerate(list(n)):
+                stack.append((child, p + [idx]))
+
+    # ------------------------------------------------------------
+    # Case 1: wildcard at root level ("0>x")
+    # ------------------------------------------------------------
+    if start_level == "x":
+        children = list(current_node)
+        for idx, child in enumerate(children):
+            base_path = [idx]
+            results.append(child)
+            raw_paths.append(base_path)
+
+            if recursive:
+                collect_subtree(child, base_path)
+
+        # Return records if requested
+        if record_flag:
+            return [{"node": n, "path": p} for n, p in zip(results, raw_paths)]
+        return results
+
+    # ------------------------------------------------------------
+    # Case 2: specific index at root level ("0>5")
+    # ------------------------------------------------------------
+    children = list(current_node)
+    if start_level >= len(children):
+        return []
+
+    current_node = children[start_level]
+    current_path = [start_level]
+
+    # If only one level, return this node
+    if len(parsed_levels) == 1:
+        results.append(current_node)
+        raw_paths.append(current_path)
+
+        if recursive:
+            collect_subtree(current_node, current_path)
+
+        if record_flag:
+            return [{"node": n, "path": p} for n, p in zip(results, raw_paths)]
+        return results
+
+    # ------------------------------------------------------------
+    # Case 3: deeper levels ("0>0|5|2")
+    # ------------------------------------------------------------
+    for lvl in parsed_levels[1:]:
+        if lvl == "x":
+            # wildcard at deeper level
+            children = list(current_node)
+            for idx, child in enumerate(children):
+                base_path = current_path + [idx]
+                results.append(child)
+                raw_paths.append(base_path)
+
+                if recursive:
+                    collect_subtree(child, base_path)
+            break
+
+        else:
+            # specific index
+            children = list(current_node)
+            if lvl >= len(children):
+                return []
+            current_node = children[lvl]
+            current_path.append(lvl)
+    else:
+        # final node reached
+        results.append(current_node)
+        raw_paths.append(current_path)
+
+        if recursive:
+            collect_subtree(current_node, current_path)
+
+    # ------------------------------------------------------------
+    # Return results
+    # ------------------------------------------------------------
+    if record_flag:
+        return [{"node": n, "path": p} for n, p in zip(results, raw_paths)]
+    return results
 
 # =============================================================================
 # MAJIK_MAPPER
@@ -748,16 +938,42 @@ def build_pfks():
         rel_i3d = os.path.relpath(i3d_path, PATHS["mod_dir"])
         print(f"[INFO] Scanning I3D: {rel_i3d}")
 
-        file_entries = parse_files_section(i3d_path)
+        # CENTRALIZED TRAVERSAL
+        records = read_i3d_element(
+            i3d_path,
+            element_name="Files",
+            path_string="0>x",      # all children under <Files>
+            record_flag=True         # we need node + raw path
+        )
 
-        for file_id, fname in file_entries:
+        # Process each <File> node
+        for rec in records:
+            node = rec["node"]
+            file_id = node.attrib.get("id", "").strip()
+            fname   = node.attrib.get("filename", "").strip()
+
+        file_id = node.attrib.get("id", "").strip()
+        fname   = node.attrib.get("filename", "").strip()
+
+        # CRITICAL: malformed <File> entry
+        if not file_id or not fname:
+            print("************************************************************")
+            print("***   ⚠️  MALFORMED <File> ENTRY — ACTION REQUIRED        ⚠️   ***")
+            print("************************************************************")
+            print(f"In I3D: {rel_i3d}")
+            print("A <File> node is missing 'id' or 'filename'.")
+            print("This indicates a corrupted or invalid I3D structure.")
+            print("PFK generation cannot continue until this is fixed.")
+            print("************************************************************")
+
+            # Preserve global PFk progress if any entries were added
+            if global_modified:
+                save_yaml(GLOBAL_PFK_PATH, {"PFKRegistry": GLOBAL_PFK})
+                print(f"[INFO] Global PFk saved (progress preserved): {GLOBAL_PFK_PATH}")
+
+            return  # <-- END THE PFK BUILD IMMEDIATELY
+
             abs_path = resolve_path(fname)
-            logical_path = fname
-
-            if abs_path is None:
-                print(f"[WARN] Cannot resolve path for '{fname}'")
-                continue
-
             mat_path, sha = png_this(abs_path)
 
             if sha is None:
@@ -781,6 +997,7 @@ def build_pfks():
                 print(f"[WARN] Duplicate detected: '{fname}' (fileId {file_id})")
                 continue
 
+            logical_path = mat_path
             # FIRST TIME SEEING THIS FILE CONTENT
             dupe_table[sha] = [{
                 "fileId": file_id,
@@ -1071,17 +1288,27 @@ def build_pmks():
     LOCAL_PMK = {}      # fresh, do NOT load old YAML
     pmk_registry = {}   # this run only
 
-    # ---------------------------------------------------------
-    # SCAN ALL I3Ds AND BUILD PMKs
-    # ---------------------------------------------------------
     i3d_files = find_i3d_files()
 
+    # ---------------------------------------------------------
+    # SCAN ALL I3Ds AND BUILD PMKs (CENTRALIZED TRAVERSAL)
+    # ---------------------------------------------------------
     for i3d_path in i3d_files:
-        tree = ET.parse(i3d_path)
-        root = tree.getroot()
 
-        for mat in root.iter("Material"):
-            pmk_hash, entry = process_material(mat, pfk_lookup, i3d_path)
+        records = read_i3d_element(
+            i3d_path,
+            element_name="Scene",
+            path_string="0>x-r",     # full recursive scan
+            record_flag=True
+        )
+
+        for rec in records:
+            node = rec["node"]
+
+            if node.tag != "Material":
+                continue
+
+            pmk_hash, entry = process_material(node, pfk_lookup, i3d_path)
             if pmk_hash is None:
                 continue
 
@@ -1100,9 +1327,13 @@ def build_pmks():
 
     total_materials = 0
     for i3d_path in i3d_files:
-        tree = ET.parse(i3d_path)
-        root = tree.getroot()
-        total_materials += len(list(root.iter("Material")))
+        records = read_i3d_element(
+            i3d_path,
+            element_name="Scene",
+            path_string="0>x-r",
+            record_flag=True
+        )
+        total_materials += sum(1 for r in records if r["node"].tag == "Material")
 
     total_pmks = len(pmk_registry)
 
@@ -1233,25 +1464,16 @@ def build_pnks_v2():
         return
 
     i3d_path = i3d_files[0]
-    tree = ET.parse(i3d_path)
-    root = tree.getroot()
-    scene = root.find("Scene")
-    if scene is None:
-        print("[ERROR] No <Scene> in I3D.")
-        return
 
     # -------------------------------------------------------------------------
-    # Pass 1: collect all nodes with their paths
+    # Pass 1: collect all nodes with their paths (centralized traversal)
     # -------------------------------------------------------------------------
-    records = []
-
-    def walk_node(node, path):
-        records.append({"node": node, "path": path})
-        children = list(node)
-        for index, child in enumerate(children):
-            walk_node(child, path + [index])
-
-    walk_node(scene, [])
+    records = read_i3d_element(
+        i3d_path,
+        element_name="Scene",
+        path_string="0>x-r",     # all children + recursive
+        record_flag=True          # return node + raw path
+    )
 
     # -------------------------------------------------------------------------
     # Pass 2: assign PNKs (short) + permanent IDs (long)
@@ -1265,6 +1487,18 @@ def build_pnks_v2():
 
         name = node.attrib.get("name", "")
         path_str = compact_path(path)
+
+        # Extract transform attributes (if present)
+        translation = node.attrib.get("translation")
+        rotation    = node.attrib.get("rotation")
+        scale       = node.attrib.get("scale")
+
+        # Collect all other attributes except name, materialIds, and transforms
+        misc_attrs = {}
+        for attr, val in node.attrib.items():
+            if attr in ("name", "materialIds", "translation", "rotation", "scale"):
+                continue
+            misc_attrs[attr] = val
 
         mat_ids = node.attrib.get("materialIds", "")
         if mat_ids.strip():
@@ -1301,10 +1535,22 @@ def build_pnks_v2():
         entry = {
             "id": id40,
             "name": name,
+            "type": node.tag,
             "path": path_str,
-            "slotCount": slot_count,
-            "materials": pmks,
         }
+
+        # Preferred ordering
+        if translation: entry["translation"] = translation
+        if rotation:    entry["rotation"]    = rotation
+        if scale:       entry["scale"]       = scale
+
+        # Miscellaneous attributes
+        for k, v in misc_attrs.items():
+            entry[k] = v
+
+        # Material info
+        entry["slotCount"] = slot_count
+        entry["materials"] = pmks
 
         gpnk[pnk] = entry
         lpnk[pnk] = entry
@@ -2254,4 +2500,3 @@ def menu():
 
 if __name__ == "__main__":
     menu()
-```
