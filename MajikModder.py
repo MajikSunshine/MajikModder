@@ -189,7 +189,7 @@ def resolve_path(fname):
         parts = clean.split("/")
         modname = parts[1]
         internal_path = "/".join(parts[2:])
-        abs_path = f"{GAME_MODS_ROOT}/{modname}.zip/{internal_path}"
+        abs_path = f"{GAME_MODS_ROOT}/{modname}/{internal_path}"
         return abs_path, clean
 
     # ------------------------------------------------------------
