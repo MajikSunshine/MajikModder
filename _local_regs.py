@@ -17,6 +17,15 @@ if not os.path.isfile(path):
 
 _local = load_yaml(path)
 
+# Auto-heal missing keys
+if f"{MOD_NAME}_PFKreg" not in _local:
+    _local[f"{MOD_NAME}_PFKreg"] = {}
+if f"{MOD_NAME}_PMKreg" not in _local:
+    _local[f"{MOD_NAME}_PMKreg"] = {}
+if f"{MOD_NAME}_PSKreg" not in _local:
+    _local[f"{MOD_NAME}_PSKreg"] = {}
+
 LOCAL_PFK = _local[f"{MOD_NAME}_PFKreg"]
 LOCAL_PMK = _local[f"{MOD_NAME}_PMKreg"]
 LOCAL_PSK = _local[f"{MOD_NAME}_PSKreg"]
+

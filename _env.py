@@ -5,7 +5,7 @@ REPO_MODS     = "F:/git/Giants Software/FS25/mods"
 MODS          = "D:/portable/GIANTS Software/My_Games/FarmingSimulator2025/mods"
 DATA          = "D:/portable/GIANTS Software/Farming Simulator 2025/data"
 
-MOD_NAME      = "MajikTruck"
+MOD_NAME      = "mat_test"
 
 REPO_MAIN     = f"{REPO_MODS}/{MOD_NAME}"
 REPO          = f"{REPO_MAIN}/{MOD_NAME}"

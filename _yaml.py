@@ -14,7 +14,10 @@ def load_yaml(path):
 
 def save_yaml(path, data):
     try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
             yaml.safe_dump(data, f, sort_keys=False)
-    except Exception:
-        pass
+        print(f"Saved YAML: {path}")
+    except Exception as e:
+        print(f"Failed to save YAML: {path}")
+        print(f"Error: {e}")

@@ -17,6 +17,15 @@ if not os.path.isfile(path):
 
 _global = load_yaml(path)
 
+# Auto-heal missing keys
+if "PFKreg" not in _global:
+    _global["PFKreg"] = {}
+if "PMKreg" not in _global:
+    _global["PMKreg"] = {}
+if "PSKreg" not in _global:
+    _global["PSKreg"] = {}
+
 GLOBAL_PFK = _global["PFKreg"]
 GLOBAL_PMK = _global["PMKreg"]
 GLOBAL_PSK = _global["PSKreg"]
+

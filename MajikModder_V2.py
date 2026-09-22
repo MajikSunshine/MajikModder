@@ -36,11 +36,25 @@ import zipfile
 
 from _env import *
 from _global_regs import GLOBAL_PFK, GLOBAL_PMK, GLOBAL_PSK
+from _local_regs import LOCAL_PFK, LOCAL_PMK, LOCAL_PSK
 from _yaml import load_yaml, save_yaml
 
-LOCAL_PFK = {}
-LOCAL_PMK = {}
-LOCAL_PSK = {}
+# LOCAL_PFK = {}
+# LOCAL_PMK = {}
+# LOCAL_PSK = {}
+
+def save_regs():
+    save_yaml(f"{GLOBAL_YAML}/mm_global.yaml", {
+        "PFKreg": GLOBAL_PFK,
+        "PMKreg": GLOBAL_PMK,
+        "PSKreg": GLOBAL_PSK
+    })
+
+    save_yaml(f"{LOCAL_YAML}/mm_local.yaml", {
+        f"{MOD_NAME}_PFKreg": LOCAL_PFK,
+        f"{MOD_NAME}_PMKreg": LOCAL_PMK,
+        f"{MOD_NAME}_PSKreg": LOCAL_PSK
+    })
 
 def resolve_namespace(abs_path, rel):
     abs_path = abs_path.replace("\\", "/")
@@ -74,6 +88,8 @@ def resolve_path(fname, i3d_path=None):
     - This function does NOT attempt extension correction (.png/.dds/.xml).
       That is also handled by png_this().
     """
+    if not fname:
+        return None, None, False
     clean = fname.replace("\\", "/").strip()
 
     # ------------------------------------------------------------
@@ -447,104 +463,121 @@ def load_i3d_blob(source_path):
     # ------------------------------------------------------------
     raise ValueError(f"Unsupported I3D source: {source_path}")
 
-def read_i3d_element(i3d_blob, element_name, path_string=None, record_flag=False):
+def write_i3d_blob(root, i3d_path):
+    print(f"root, i3d_path = {root}, {i3d_path}")
+    tree = ET.ElementTree(root)
+    tree.write(i3d_path, encoding="utf-8", xml_declaration=True)
+
+def read_i3d_element(i3d_blob, element_name, element_select=None, record_flag=False):
     """
-    Unified I3D reader.
-    i3d_blob      → XML text (string)
-    element_name  → "Materials", "Files", "Scene", etc.
-    path_string   → traversal instructions (optional)
-    record_flag   → return raw child-index paths (optional)
+    Unified I3D reader with node-path + flag semantics.
+
+    Formats supported:
+        None        → root only
+        -x          → root + immediate children
+        -r          → root + full subtree
+        0>0|1       → exact node
+        0>0 -x      → node + immediate children
+        0>0 -r      → node + full subtree
     """
 
     # ------------------------------------------------------------
-    # Load XML from string (CORRECT)
+    # Load XML
     # ------------------------------------------------------------
     root = ET.fromstring(i3d_blob)
-
-    # Extract <i3D name="...">
     i3d_name = root.attrib.get("name", "unknown.i3d")
-
-    # Find the requested element
+    # Find the requested top-level element
     element = root.find(element_name)
     if element is None:
-        return [], i3d_name
-
+        return [], i3d_name, root
     # ------------------------------------------------------------
-    # If no path is given, return the whole element
+    # If no element_select is given → return the whole element
     # ------------------------------------------------------------
-    if path_string is None:
+    if element_select is None:
         if record_flag:
-            return [{"element": element, "path": []}], i3d_name
-        return [element], i3d_name
+            return [{"element": element, "node_path": []}], i3d_name, root
+        return [element], i3d_name, root
 
     # ------------------------------------------------------------
-    # Normalize path string
+    # Parse element_select into node_path + flag
     # ------------------------------------------------------------
-    ps = path_string.replace(" ", "")
-    recursive = ps.endswith("-r")
-    if recursive:
-        ps = ps[:-2]
+    mb = element_select.strip().replace(" ", "")
 
-    # Split root prefix
-    if ">" in ps:
-        _, remainder = ps.split(">", 1)
+    # Determine flag (-x, -r, -xr)
+    flag = None
+
+    if mb.endswith("-xr") or mb.endswith("-rx"):
+        flag = "recursivechildren"
+        mb = mb[:-3]
+
+    elif mb.endswith("-x"):
+        flag = "children"
+        mb = mb[:-2]
+
+    elif mb.endswith("-r"):
+        flag = "recursive"
+        mb = mb[:-2]
+
+    # Remaining part is the node path
+    if mb == "":
+        node_path = []  # root
     else:
-        remainder = ps
-
-    # If recursion flag used without a level, assume wildcard
-    if remainder == "" and recursive:
-        remainder = "x"
-
-    # Parse levels
-    levels = []
-    for part in remainder.split("|"):
-        levels.append(part if part == "x" else int(part))
+        raw_levels = mb.replace(">", "|").split("|")
+        node_path = [int(x) for x in raw_levels if x != ""]
 
     # ------------------------------------------------------------
-    # Traversal engine
+    # Traverse node_path
+    # ------------------------------------------------------------
+    current = element
+    resolved_path = []
+
+    for lvl in node_path:
+        children = list(current)
+        if lvl >= len(children):
+            return [], i3d_name, root  # invalid node path
+        current = children[lvl]
+        resolved_path.append(lvl)
+
+    # ------------------------------------------------------------
+    # Apply flag
     # ------------------------------------------------------------
     results = []
     raw_paths = []
 
-    def collect(node, path):
+    def collect_recursive(node, p):
         results.append(node)
-        raw_paths.append(path)
-        if recursive:
-            for idx, child in enumerate(list(node)):
-                collect(child, path + [idx])
+        raw_paths.append(p)
+        for idx, child in enumerate(list(node)):
+            collect_recursive(child, p + [idx])
 
-    # Start at element
-    current = element
-    path = []
+    if flag is None:
+        # Node only
+        results.append(current)
+        raw_paths.append(resolved_path)
 
-    # Walk levels
-    for lvl in levels:
-        children = list(current)
+    elif flag == "children":
+        # Node + immediate children
+        # raw_paths.append(resolved_path)
+        for idx, child in enumerate(list(current)):
+            results.append(child)
+            raw_paths.append(resolved_path + [idx])
 
-        if lvl == "x":
-            # wildcard: expand all children
-            for idx, child in enumerate(children):
-                collect(child, path + [idx])
-            break
+    elif flag == "recursive":
+        # Node + full subtree
+        collect_recursive(current, resolved_path)
 
-        # numeric index
-        if lvl >= len(children):
-            return [], i3d_name
-
-        current = children[lvl]
-        path.append(lvl)
-
-    else:
-        # final node reached
-        collect(current, path)
+    elif flag == "recursivechildren":
+        # Immediate children + their full subtree (exclude the selected node)
+        for idx, child in enumerate(list(current)):
+            collect_recursive(child, resolved_path + [idx])
 
     # ------------------------------------------------------------
     # Return results
     # ------------------------------------------------------------
     if record_flag:
-        return [{"element": n, "path": p} for n, p in zip(results, raw_paths)], i3d_name
+        return [{"element": n, "node_path": p} for n, p in zip(results, raw_paths)], i3d_name, root
 
-    return results, i3d_name
+    return results, i3d_name, root
 
 # --------------------------------------------------------------
 # 3. Sort by authority ($data → $mats → $mods → $repo → $local)
@@ -552,9 +585,9 @@ def read_i3d_element(i3d_blob, element_name, path_string=None, record_flag=False
 def authority_key(ns):
     if ns.startswith("$data/"):
         return 0
-    if ns.startswith("$mats/"):
-        return 1
     if ns.startswith("$mods/"):
+        return 1
+    if ns.startswith("$mats/"):
         return 2
     if ns.startswith("$repo/"):
         return 3
@@ -1103,19 +1136,19 @@ def psk_finalize_hierarchy(records, path_to_psk, local_psk_lookup, i3d_name):
         raise RuntimeError(f"GLOBAL_PSK missing group for i3d '{i3d_name}'")
 
     for rec in records:
-        path = rec["path"]
-        this_psk = path_to_psk[tuple(path)]
+        node_path = rec["node_path"]
+        this_psk = path_to_psk[tuple(node_path)]
 
         # Parent
         parent_psk = None
-        if path:
-            parent_psk = path_to_psk.get(tuple(path[:-1]))
+        if node_path:
+            parent_psk = path_to_psk.get(tuple(node_path[:-1]))
 
         # Children
         children = []
         for child_rec in records:
-            child_path = child_rec["path"]
-            if child_path[:-1] == path:
+            child_path = child_rec["node_path"]
+            if child_path[:-1] == node_path:
                 children.append(path_to_psk[tuple(child_path)])
 
         # Convert skinBindNodeIds from nodeId → PSK
@@ -1140,6 +1173,54 @@ def psk_finalize_hierarchy(records, path_to_psk, local_psk_lookup, i3d_name):
             if psk_ids:
                 LOCAL_PSK[i3d_name][this_psk]["skinBindNodeIds"] = psk_ids
 
+def build_i3d_spaces(levels):
+    lookup = []
+    for i, lvl in enumerate(levels):
+        text = str(lvl) + "   " + "##" * lvl
+        tail = str(lvl) + "   " + "##" * lvl
+        tail = str(lvl) + " " + "@" * (len(tail) - 6)
+        lookup.append({"text": text, "tail": tail})
+    return lookup
+
+def build_lookup(levels):
+    lookup = []
+    for i, lvl in enumerate(levels):
+        tail = None
+        # previous text (2 spaces if none)
+        if i == 0:
+            prev_text = "  "
+        else:
+            prev_text = lookup[i-2]["text"]
+        # next level (None if none)
+        if i == len(levels) - 1:
+            next_lvl = None
+        else:
+            next_lvl = levels[i+1]
+        # BASE INDENTATION: 2 + (lvl * 2)
+        base = (lvl)
+        # TEXT rules (your corrected rules)
+        #print(f"next_lvl = {next_lvl}, lvl = {lvl}")
+        if next_lvl is None:
+            text_spaces = base
+            #tail = prev_text
+        elif next_lvl == lvl:
+            text_spaces = base
+            #tail = prev_text
+        elif next_lvl > lvl:
+            text_spaces = base
+            #tail = prev_text
+        elif next_lvl < lvl:
+            text_spaces = base
+            #tail = prev_text
+        # Convert to actual spaces
+        text = str(lvl) + "   " + "##" * text_spaces
+        # TAIL rule
+        #if tail == None:
+        tail = text
+        tail = str(lvl) + " " + "@" * (len(tail) - 2)
+        lookup.append({"text": text, "tail": tail})
+    return lookup
+
 def write_i3d_header(i3d_name: str):
     """
     Creates the <i3D> root and the <Asset> block.
@@ -1151,91 +1232,241 @@ def write_i3d_header(i3d_name: str):
     root.set("version", "1.6")
     root.set("xmlns:xsi", "http://www.w3.org/2001/XMLSchema-instance")
     root.set("xsi:noNamespaceSchemaLocation", "http://i3d.giants.ch/schema/i3d-1.6.xsd")
-
+    root.text = "\n\n  "
+    root.tail = "\n"
     asset = ET.SubElement(root, "Asset")
-    export = ET.SubElement(asset, "Export")
-    export.set("program", "MajikModder")
-    export.set("version", "1.0")
-
+    asset.text = "\n    "
+    asset.tail = "\n\n  "
+    export = ET.SubElement(asset, "Export", {
+        "program": "MajikModder",
+        "version": "1.0"
+    })
+    export.text = ""
+    export.tail = "\n  "
     return root
 
-def write_files_block(root, pfk_list):
+def write_files_block(root):
     """
-    Writes the <Files> block.
-    - pfk_list may be None, empty, or a list of canonical file paths.
-    - If pfk_list is None or empty, writes an empty <Files> block.
+    Writes the <Files> block using GLOBAL_PFK.
+    Each PFK entry may contain multiple source file paths.
     """
     files_node = ET.SubElement(root, "Files")
-    if not pfk_list:
-        return
-    for file_path in pfk_list:
-        if not file_path:
-            continue
-        file_elem = ET.SubElement(files_node, "File")
-        file_elem.set("filename", file_path)
-    return
+    files_node.text = "\n    "
+    files_node.tail = "\n\n  "
 
-def write_materials_block(root, pmk_list):
-    """
-    Writes the <Materials> block.
-    - pmk_list may be None, empty, or a list of PMK registry dicts.
-    - If pmk_list is None or empty, writes an empty <Materials> block.
-    """
+    file_id = 0
+
+    for pfk, entry in LOCAL_PFK.items():
+        for src in entry.get("source", []):
+            if not src:
+                continue
+            file_elem = ET.SubElement(files_node, "File")
+            file_elem.set("fileId", str(file_id))
+            file_elem.set("filename", src)
+            if file_id == len(LOCAL_PFK) -1:
+                file_elem.tail = "\n  "
+            else:
+                file_elem.tail = "\n    "
+            file_elem.text = ""
+
+            file_id += 1
+
+def write_materials_block(root):
     materials_node = ET.SubElement(root, "Materials")
-    if not pmk_list:
-        return
-    for pmk in pmk_list:
+    materials_node.text = "\n    "
+    materials_node.tail = "\n\n  "
+    total = len(LOCAL_PMK)
+    count = 0
+    for pmk_sha1, pmk in LOCAL_PMK.items():
         mat_elem = ET.SubElement(materials_node, "Material")
+        mat_elem.set("materialId", str(count))
         mat_elem.set("name", pmk.get("materialName", "UnnamedMaterial"))
-        mat_elem.set("materialId", str(pmk.get("materialId", 1)))
-        if "diffuseColor" in pmk:
-            mat_elem.set("diffuseColor", pmk["diffuseColor"])
-        if "specularColor" in pmk:
-            mat_elem.set("specularColor", pmk["specularColor"])
+        shader = pmk.get("shader")
+        if shader:
+            mat_elem.set("shader", shader)
+        # newline + 4 spaces before first child
+        mat_elem.text = "\n      "
+        textures = pmk.get("textures", {})
+        child_tags = []
+        for tex_name, tex_pfk in textures.items():
+            if tex_name == "normal":
+                child_tags.append(ET.SubElement(mat_elem, "Normalmap", {"fileId": tex_pfk}))
+            elif tex_name == "gloss":
+                child_tags.append(ET.SubElement(mat_elem, "Glossmap", {"fileId": tex_pfk}))
+            else:
+                cm = ET.SubElement(mat_elem, "Custommap")
+                cm.set("name", tex_name)
+                cm.set("fileId", tex_pfk)
+                child_tags.append(cm)
+        params = pmk.get("parameters", {})
+        if "diffuseColor" in params:
+            dc = " ".join(str(v) for v in params["diffuseColor"])
+            mat_elem.set("diffuseColor", dc)
+        if "colorScale" in params:
+            cs = " ".join(str(v) for v in params["colorScale"])
+            cp = ET.SubElement(mat_elem, "CustomParameter")
+            cp.set("name", "colorScale")
+            cp.set("value", cs)
+            child_tags.append(cp)
+        if "porosity" in params:
+            cp = ET.SubElement(mat_elem, "CustomParameter")
+            cp.set("name", "porosity")
+            cp.set("value", str(params["porosity"]))
+            child_tags.append(cp)
+        # tails for child tags
+        for i, tag in enumerate(child_tags):
+            if i == len(child_tags) - 1:
+                tag.tail = "\n    "
+            else:
+                tag.tail = "\n      "
+        # tail for <Material>
+        if count == total - 1:
+            mat_elem.tail = "\n  "
+        else:
+            mat_elem.tail = "\n    "
+        count += 1
+
+def write_shapes_block(root):
+    shapes_node = ET.SubElement(root, "Shapes")
+    shapes_node.text = "\n  "
+    shapes_node.tail = "\n\n  "
     return
 
-def write_scene_block(root, psk_list, starting_node_id=1):
-    """
-    Writes the <Scene> block.
-    - psk_list may be None, empty, or a list of PSK registry dicts.
-    - nodeId is sequential starting at starting_node_id.
-    - shapeId is always "1".
-    """
-    scene_node = ET.SubElement(root, "Scene")
-    if not psk_list:
-        return starting_node_id
-    node_id = starting_node_id
-    for psk in psk_list:
-        core_name = psk.get("nodeName", "PSKNode")
-        psk_key = psk.get("psk", "X")  # fallback if key not included
-        shape_name = f"{core_name}_{psk_key}"
-        shape_elem = ET.SubElement(scene_node, "Shape")
-        shape_elem.set("name", shape_name)
-        shape_elem.set("shapeId", "1")
-        shape_elem.set("nodeId", str(node_id))
-        if "materialIds" in psk:
-            shape_elem.set("materialIds", psk["materialIds"])
-        if "translation" in psk:
-            shape_elem.set("translation", psk["translation"])
-        if "rotation" in psk:
-            shape_elem.set("rotation", psk["rotation"])
-        if "scale" in psk:
-            shape_elem.set("scale", psk["scale"])
-        node_id += 1
-    return node_id
+def to_str(v):
+    if isinstance(v, (list, tuple)):
+        return " ".join(str(x) for x in v)
+    return str(v)
+
+def write_scene_block(root):
+    # Use the first I3D registry
+    i3d_name, psk_table = next(iter(LOCAL_PSK.items()))
+    by_id        = psk_table
+    children_map = {k: v.get("children", []) for k, v in by_id.items()}
+    parent_map   = {k: v.get("parent") for k, v in by_id.items()}
+    path_map     = {k: v.get("path")   for k, v in by_id.items()}
+
+    def last_seg(path):
+        if not path: return 0
+        seg = path.split(">")[-1]
+        return int(seg) if seg.isdigit() else 0
+    def sorted_children(pid):
+        kids = children_map.get(pid, [])
+        return sorted(kids, key=lambda cid: last_seg(path_map.get(cid, "")))
+    def xml_dummy(xml_parent, parent_id, idx):
+        node = ET.SubElement(xml_parent, "TransformGroup")
+        node.set("name", f"missing_{parent_id}_{idx}")
+        node.set("nodeId", "100")
+        return node
+    # roots under <Scene>
+    roots = []
+    for pid, psk in by_id.items():
+        if parent_map[pid] is None:
+            roots.append(pid)
+    roots = sorted(roots, key=lambda rid: last_seg(path_map.get(rid, "")))
+    scene = ET.SubElement(root, "Scene")
+    scene.text = ""
+    # scene.tail = "\n\n  "
+
+    def write_attrs(node, psk):
+        skip = {"type","children","parent","psk","i3d_name","namespace","sha","id","slotCount","path"}
+        for key, value in psk.items():
+            if key in skip:
+                continue
+            if key in ("translation","rotation","scale","skinBindNodeIds"):
+                node.set(key, to_str(value))
+                continue
+            if key == "materials":
+                if value:
+                    node.set("materialIds", ",".join(str(x) for x in value))
+                continue
+            node.set(key, to_str(value))
+    def build_xml(psk_id, xml_parent):
+        psk = by_id[psk_id]
+        tag = psk["type"]
+        xml_node = ET.SubElement(xml_parent, tag)
+        write_attrs(xml_node, psk)
+
+        kids = sorted_children(psk_id)
+
+        # fill gaps
+        if kids:
+            idxs = [last_seg(path_map.get(cid, "")) for cid in kids]
+            lo, hi = min(idxs), max(idxs)
+            for missing in range(lo, hi+1):
+                if missing not in idxs:
+                    xml_dummy(xml_node, psk_id, missing)
+            kids = sorted_children(psk_id)
+
+        # build children
+        for cid in kids:
+            if cid not in by_id:
+                xml_dummy(xml_node, psk_id, last_seg(path_map.get(cid, "")))
+            else:
+                build_xml(cid, xml_node)
+
+        return xml_node
+
+    for rid in roots:
+        build_xml(rid, scene)
+
+    indent2(scene)
+
+def indent2(elem, level=0):
+    i = "\n" + "  " * level
+    if len(elem):
+        # element has children
+        if not elem.text or not elem.text.strip():
+            elem.text = i + "  "
+        for child in elem:
+            indent(child, level + 1)
+        if not elem.tail or not elem.tail.strip():
+            elem.tail = i
+    else:
+        # element has no children
+        if not elem.text or not elem.text.strip():
+            elem.text = ""
+        if not elem.tail or not elem.tail.strip():
+            elem.tail = i
+
+def indent(elem, level=0):
+    if elem.tag == "Export":
+        elem.tail = "\n" + level*" "
+        return
+    indent_str = "\n" + level*"  "
+    child_indent_str = "\n" + (level+1)*"  "
+    if len(elem):
+        print("there is len")
+        if not elem.text or not elem.text.strip():
+            elem.text = child_indent_str
+        for child in elem:
+            indent(child, level+1)
+        if not elem.tail or not elem.tail.strip():
+            elem.tail = indent_str
+    else:
+        print("there is NOT len")
+        # Empty element: align closing tag with opening tag
+        if not elem.text or not elem.text.strip():
+            elem.text = indent_str  # ← use level, not level+1
+        if not elem.tail or not elem.tail.strip():
+            elem.tail = indent_str
+    return
 
 def write_i3d_footer(root, output_path: str):
-    """
-    Writes the final I3D XML file to disk.
-    GE expects iso-8859-1 encoding, so we use that.
-    """
+    #indent(root)
+    root.tail = "\n"
+    xml_bytes = ET.tostring(root, encoding="iso-8859-1")
+    # print(xml_bytes)
+    xml_text = xml_bytes.decode("iso-8859-1")
+    # print(xml_text)
+    # Ensure CRLF everywhere
+    xml_text = xml_text.replace("\n", "\r\n")
+    xml_text = xml_text.replace("<i3D", "\n<i3D", 1)
 
-    tree = ET.ElementTree(root)
-    tree.write(output_path, encoding="iso-8859-1", xml_declaration=True)
+    with open(output_path, "w", encoding="iso-8859-1", newline="") as f:
+        f.write(xml_text)
 
     print(f"[INFO] I3D written to: {output_path}")
     return
-
 # ----------------------------------------------------------------------
 # Unified generator
 # ----------------------------------------------------------------------
@@ -1254,11 +1485,212 @@ def generate_i3d(output_path: str,
 
     i3d_name = os.path.basename(output_path)
     root = write_i3d_header(i3d_name)
-    write_files_block(root, pfk_list)
-    write_materials_block(root, pmk_list)
-    next_node_id = write_scene_block(root, psk_list, starting_node_id=starting_node_id)
+    write_files_block(root)
+    write_materials_block(root)
+    write_shapes_block(root)
+    write_scene_block(root)
     write_i3d_footer(root, output_path)
-    return next_node_id
+    return
+
+def extract_suffix(name: str):
+    """
+    Extracts a 4-hex-digit suffix from a name.
+    Example: 'chrome__7D11' → '7D11'
+    Example: 'leftFender_A3F9' → 'A3F9'
+    """
+    name = name.strip()
+    m = re.search(r'([0-9A-Fa-f]{4})$', name)
+    return m.group(1).upper() if m else None
+
+def extract_core_name(name: str):
+    """
+    Removes Blender prefix, PMK/PSK suffix, and junk.
+    Returns the descriptive core name.
+    """
+    name = name.strip()
+
+    name = re.sub(r'^\d+(\.\d+)*[-_]', '', name)
+    name = re.sub(r'[_-]{1,2}[0-9A-Fa-f]{4}$', '', name)
+
+    return name.strip()
+
+def resolve_identity(name, registry_type, use_local=False):
+    """
+    Resolve identity key + core name for PMK / PSK / PFK.
+    registry_type: "PMK", "PSK", "PFK"
+    use_local: True = use LOCAL registry, False = use GLOBAL registry
+    """
+
+    # Select registry + field name
+    if registry_type == "PMK":
+        reg = LOCAL_PMK if use_local else GLOBAL_PMK
+        field = "materialName"
+
+    elif registry_type == "PSK":
+        reg = LOCAL_PSK if use_local else GLOBAL_PSK
+        field = "name" 
+
+    elif registry_type == "PFK":
+        reg = LOCAL_PFK if use_local else GLOBAL_PFK
+        field = "fileName"
+
+    else:
+        raise ValueError(f"Unknown registry type: {registry_type}")
+    print(f"name = {name}")
+    # Extract suffix + core name
+    suffix = extract_suffix(name)
+    core   = extract_core_name(name)
+    print(f"core, suffix = {core}, {suffix}")
+    # 1. Suffix match (fast path)
+    if suffix and suffix in reg:
+        return suffix, core
+
+    # 2. Core name match (slow path)
+    for file_name, entries in reg.items():
+        for key, info in entries.items():
+            print(f"registry name = {info.get('name')}")
+            print(f"core = '{core}'  registry = '{info.get('name')}'")
+            if info.get(field) == core:
+                return key, core
+
+    # 3. No match
+    return None, core
+
+def update_registry_name_if_changed(identity_key: str, core_name: str, registry: dict, name_field: str):
+    """
+    Updates registry[name_field] if modder changed descriptive name.
+    name_field = 'materialName' or 'nodeName'
+    """
+
+    stored = registry[identity_key].get(name_field, "")
+    print(f"core_name, stored = {core_name}, {stored}")
+    if stored != core_name:
+        registry[identity_key][name_field] = core_name
+        print(f"[INFO] Updated registry {identity_key} {name_field} → '{core_name}'")
+
+def rename_materials_with_pmk(i3d_path):
+    print("\n=== MATERIAL RENAME USING PMK SUFFIX ===")
+    global GLOBAL_PMK
+
+    # 1. Load the I3D file into memory as a blob
+    i3d_blob = load_i3d_blob(i3d_path)
+
+    # 2. Parse the blob into an XML tree
+    #root = ET.fromstring(i3d_blob)
+
+    # 3. Select all <Material> nodes using your existing reader
+    material_nodes, _, root = read_i3d_element(
+        i3d_blob,
+        element_name="Materials",
+        element_select="-r"
+    )
+    print(f"material_nodes = {material_nodes}")
+    renamed_count = 0
+    skipped_count = 0
+
+    # 4. Rename each material
+    for mat in material_nodes:
+        raw_name = mat.get("name", "").strip()
+        if not raw_name:
+            skipped_count += 1
+            continue
+        print(f"raw_name = {raw_name}")
+        # Resolve identity using your existing helper
+        identity_key, core_name = resolve_identity(raw_name, "PMK")
+        print(f"identity_key, core_name = {identity_key}, {core_name}")
+        if not identity_key:
+            print(f"[WARN] No PMK identity for '{raw_name}'")
+            skipped_count += 1
+            continue
+        # Update registry descriptive name if changed
+        update_registry_name_if_changed(
+            identity_key,
+            core_name,
+            GLOBAL_PMK,
+            "materialName"
+        )
+
+        # Build new deterministic name
+        new_name = f"{core_name}__{identity_key}"
+        print(f"new_name= {new_name}")
+        # Apply rename
+        mat.set("name", new_name)
+        renamed_count += 1
+
+    # 5. Save updated I3D using your new write function
+    write_i3d_blob(root, i3d_path)
+
+    # 6. Save updated PMK registry
+    save_regs()
+
+    print(f"[INFO] Materials renamed: {renamed_count}")
+    print(f"[INFO] Materials skipped: {skipped_count}")
+    print(f"[INFO] Global PMK registry updated: {GLOBAL_YAML}/mm_global.yaml")
+    print(f"[INFO] Local PMK registry updated: {LOCAL_YAML}//mm_global.yaml")
+    print("[DONE] Material rename complete.\n")
+
+def rename_nodes_with_psk(i3d_path):
+    print("\n=== NODE RENAME USING PSK SUFFIX ===")
+    global GLOBAL_PSK
+
+    # 1. Load I3D blob
+    i3d_blob = load_i3d_blob(i3d_path)
+
+    # 2. Parse blob
+    # root = ET.fromstring(i3d_blob)
+
+    # 3. Extract ONLY <Scene> nodes
+    scene_nodes, i3d_name, root = read_i3d_element(
+        i3d_blob,
+        element_name="Scene",
+        element_select="-r",
+        record_flag=False
+    )
+    print(f"scene_nodes = {scene_nodes}")
+    renamed_count = 0
+    skipped_count = 0
+
+    # 4. Rename each node inside <Scene>
+    for node in scene_nodes:
+        raw_name = node.get("name", "").strip()
+        print(f"raw_name = {raw_name}")
+        if not raw_name:
+            skipped_count += 1
+            continue
+
+        # Resolve identity
+        identity_key, core_name = resolve_identity(raw_name, "PSK")
+        print(f"identity_key, core_name = {identity_key}, {core_name}")
+        if not identity_key:
+            skipped_count += 1
+            continue
+
+        # Update registry descriptive name if changed
+        update_registry_name_if_changed(
+            identity_key,
+            core_name,
+            GLOBAL_PSK[i3d_name],
+            "name"
+        )
+
+        # Build deterministic name
+        new_name = f"{core_name}__{identity_key}"
+
+        # Apply rename
+        node.set("name", new_name)
+        renamed_count += 1
+
+    # 5. Save updated I3D
+    write_i3d_blob(root, i3d_path)
+
+    # 6. Save updated registry
+    save_regs()
+
+    print(f"[INFO] Nodes renamed: {renamed_count}")
+    print(f"[INFO] Nodes skipped: {skipped_count}")
+    print(f"[INFO] Global PMK registry updated: {GLOBAL_YAML}/mm_global.yaml")
+    print(f"[INFO] Local PMK registry updated: {LOCAL_YAML}//mm_global.yaml")
+    print("[DONE] Node rename complete.\n")
 
 def ingest_blob(i3d_blob, i3d_path, namespace):
     global total_materials
@@ -1279,28 +1711,29 @@ def ingest_blob(i3d_blob, i3d_path, namespace):
     # ---------------------------------------------------------
     # READ <Files> AND BUILD LOCAL fileId → PFk LOOKUP
     # ---------------------------------------------------------
-    file_nodes, _ = read_i3d_element(
+    file_nodes, _, root = read_i3d_element(
         i3d_blob,
         element_name="Files",
-        path_string="x"
+        element_select="-x"
     )
 
     fileid_to_pfk_local = {}
     print("ingest_blob")
+    # print(f"file_nodes = {file_nodes}")
     for file_node in file_nodes:
         total_material_files += 1
         # print("ingest_blob loop")
 
         file_id = file_node.attrib.get("fileId")
         filename = file_node.attrib.get("filename")
-        # print(f"filename = {filename}")
+        print(f"filename = {filename}")
         # print(f"i3d_path = {i3d_path}")
         # ------------------------------------------------------------
         # 1. First attempt: resolve filename as namespace token
         # ------------------------------------------------------------
         file_abs_path, file_namespace, _ = resolve_path(filename, i3d_path)
-        # print(f"file_abs_path =  {file_abs_path}")
-        # print(f"file_namespace = {file_namespace}")
+        print(f"file_abs_path =  {file_abs_path}")
+        print(f"file_namespace = {file_namespace}")
 
         # ------------------------------------------------------------
         # 2a. If namespace indicates broken → try relative to I3D
@@ -1342,11 +1775,12 @@ def ingest_blob(i3d_blob, i3d_path, namespace):
     # ---------------------------------------------------------
     # READ <Materials> AND PROCESS EACH <Material>
     # ---------------------------------------------------------
-    records, _ = read_i3d_element(
+    records, _, root = read_i3d_element(
         i3d_blob,
         element_name="Materials",
-        path_string="x"
+        element_select="-x"
     )
+    # print(f"records = {records}")
     materialid_to_pmk_local = {}
     for material in records:
         if material.tag != "Material":
@@ -1369,24 +1803,25 @@ def ingest_blob(i3d_blob, i3d_path, namespace):
     # ---------------------------------------------------------
     # READ <Scene> AND PROCESS EACH NODE INTO PSKs
     # ---------------------------------------------------------
-    records, i3d_name = read_i3d_element(
+    records, i3d_name, root = read_i3d_element(
         i3d_blob,
         element_name="Scene",
-        path_string="0>x-r",
+        element_select="-xr",
         record_flag=True
     )
-
+    # print(f"records = {records}")
     path_to_psk = {}
     nodeid_to_psk_local = {}
     print("Build PSK")
     for rec in records:
+        print(f"rec = {rec}")
         node = rec["element"]
         node_id = node.attrib.get("nodeId")
-        path = rec["path"]
-        print(f"TYPE={node.tag}  NAME={node.attrib.get('name')}  PATH={path}")
+        node_path = rec["node_path"]
+        print(f"TYPE={node.tag}  NAME={node.attrib.get('name')}  node_path={node_path}")
         psk, is_new = psk_process_node(
             node,
-            path,
+            node_path,
             namespace,
             path_to_psk,
             local_material_lookup,
@@ -1507,7 +1942,7 @@ def build_giants_pmks():
     # ---------------------------------------------------------
     # STREAM ALL I3Ds
     # ---------------------------------------------------------
-    sweep_i3ds(START_DIR)
+    sweep_i3ds(REPO)
 
     # ---------------------------------------------------------
     # SUMMARY
@@ -1526,23 +1961,17 @@ def build_giants_pmks():
     print(f"Total PSKs reused:            {reused_psks}")
     print("========================================================\n")
     
-    save_yaml(f"{GLOBAL_YAML}/mm_global.yaml", {
-        "PFKreg": GLOBAL_PFK,
-        "PMKreg": GLOBAL_PMK,
-        "PSKreg": GLOBAL_PSK
-    })
-
-    save_yaml(f"{LOCAL_YAML}/mm_local.yaml", {
-        f"{MOD_NAME}_PFKreg": LOCAL_PFK,
-        f"{MOD_NAME}_PMKreg": LOCAL_PMK,
-        f"{MOD_NAME}_PSKreg": LOCAL_PSK
-    })
+    save_regs()
 
 def main():
     print(f"MajikModder V{VERSION}")
-    print("Starting GIANTS PMK/PSK/PFK global build...\n")
-
-    build_giants_pmks()
+    print("Starting MajikModder...\n")
+    # rename_materials_with_pmk("F:/git/Giants Software/FS25/mods/MajikTruck/file_sync/mat_test.i3d")
+    # rename_nodes_with_psk("F:/git/Giants Software/FS25/mods/MajikTruck/file_sync/mat_test.i3d")
+    # build_giants_pmks()
+    test_i3d, _, _ = resolve_path(r"F:\git\Giants Software\FS25\mods\mat_test\tree_test.i3d")
+    print(f"test_i3d = {test_i3d}")
+    generate_i3d(test_i3d)
 
 if __name__ == "__main__":
     main()
