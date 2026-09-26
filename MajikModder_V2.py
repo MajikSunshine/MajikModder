@@ -33,6 +33,20 @@ import re
 from collections import defaultdict
 import secrets
 import zipfile
+import time
+import os
+import win32api
+import win32con
+import win32gui
+import ctypes
+
+from PyQt6 import QtWidgets, uic
+from PyQt6.QtGui import QImage, QPixmap
+from PyQt6.QtCore import QByteArray
+from ctypes import wintypes
+script_dir = os.path.dirname(os.path.abspath(__file__))
+ui_path = os.path.join(script_dir, "main.ui")
+# uic.loadUi(ui_path, self)
 
 from _env import *
 from _global_regs import GLOBAL_PFK, GLOBAL_PMK, GLOBAL_PSK
@@ -63,8 +77,9 @@ def resolve_namespace(abs_path, rel):
     if abs_path.startswith(MATS):
         return f"$mats/{rel}"
     if abs_path.startswith(MODS):
-        return f"$mods/{rel}"
-    if abs_path.startswith(REPO):
+        rel_full = abs_path[len(MODS):].lstrip("/").replace("\\", "/")
+        return f"$mods/{rel_full}"
+    if abs_path.startswith(LOCAL_REPO):
         return f"$repo/{rel}"
     return rel
 
@@ -91,7 +106,7 @@ def resolve_path(fname, i3d_path=None):
     if not fname:
         return None, None, False
     clean = fname.replace("\\", "/").strip()
-
+    print(f"resolve_path() - fname = {fname}, i3d_path = {i3d_path}, clean = {clean}")
     # ------------------------------------------------------------
     # Case 0: broken relative path (contains ../)
     # ------------------------------------------------------------
@@ -140,7 +155,7 @@ def resolve_path(fname, i3d_path=None):
     # ------------------------------------------------------------
     if clean.startswith("$repo/"):
         rel = clean[len("$repo/"):].replace("\\", "/").lstrip("/")
-        abs_path = f"{REPO}/{rel}"
+        abs_path = f"{LOCAL_REPO}/{rel}"
         return abs_path, clean, False
 
     # ------------------------------------------------------------
@@ -174,8 +189,8 @@ def resolve_path(fname, i3d_path=None):
     # ------------------------------------------------------------
     # Case 8: $repo path (absolute)
     # ------------------------------------------------------------
-    if clean.startswith(REPO):
-        rel = clean[len(REPO):].replace("\\", "/").lstrip("/")
+    if clean.startswith(LOCAL_REPO):
+        rel = clean[len(LOCAL_REPO):].replace("\\", "/").lstrip("/")
         namespace = f"$repo/{rel}"
         return clean, namespace, False
 
@@ -201,7 +216,7 @@ def resolve_path(fname, i3d_path=None):
 
     if i3d_path:
         base = i3d_path.replace("\\", "/")
-
+        print(f"resolve_path() i3d resovler")
         # ZIP-anchored i3d
         if ".zip/" in base.lower():
             # ZIP file path
@@ -217,6 +232,7 @@ def resolve_path(fname, i3d_path=None):
             # full absolute path inside the ZIP
             abs_path = f"{zip_path}/{i3d_dir}/{rel}"
             namespace = resolve_namespace(abs_path, rel)
+            print(f" resovle_path() 'if' loop - abs_path = {abs_path}, namespace = {namespace}")
             return abs_path, namespace, True
 
         # Folder-anchored i3d
@@ -225,6 +241,7 @@ def resolve_path(fname, i3d_path=None):
             rel = clean.lstrip("/")
             abs_path = f"{i3d_dir}/{rel}"
             namespace = resolve_namespace(abs_path, rel)
+            print(f" resovle_path() 'else' loop - abs_path = {abs_path}, namespace = {namespace}")
             return abs_path, namespace, False
 
     # ------------------------------------------------------------
@@ -240,8 +257,6 @@ def resolve_path(fname, i3d_path=None):
     rel = clean.lstrip("/")
     namespace = f"$local/{rel}"
     return clean, namespace, False
-
-import hashlib
 
 def sha1_bytes(data):
     """
@@ -637,7 +652,7 @@ def pfk_ingest_file(pfk, sha, namespace):
     # Sanity check
     if entry["sha1"] != sha:
         raise RuntimeError(f"PFK {pfk} has conflicting SHA1 values!")
-    if START_DIR == REPO:
+    if START_DIR == LOCAL_REPO:
         LOCAL_PFK[pfk] = entry
 
     source = entry["source"]
@@ -965,7 +980,7 @@ def process_material(material_element, pfk_lookup_func, namespace):
         if namespace not in entry["source"]:
             entry["source"].append(namespace)
             entry["source"].sort(key=authority_key)
-        if START_DIR == REPO:
+        if START_DIR == LOCAL_REPO:
             LOCAL_PMK[pmk] = entry
         return pmk, is_new
 
@@ -977,7 +992,7 @@ def process_material(material_element, pfk_lookup_func, namespace):
         namespace
     )
     GLOBAL_PMK[pmk] = entry
-    if START_DIR == REPO:
+    if START_DIR == LOCAL_REPO:
         LOCAL_PMK[pmk] = entry
 
     return pmk, is_new
@@ -1115,7 +1130,7 @@ def psk_process_node(node, path, namespace, path_to_psk, local_material_lookup, 
 
         GLOBAL_PSK[i3d_name][psk] = entry
 
-    if START_DIR == REPO:
+    if START_DIR == LOCAL_REPO:
         if i3d_name not in LOCAL_PSK:
             LOCAL_PSK[i3d_name] = {}
 
@@ -1788,7 +1803,7 @@ def ingest_blob(i3d_blob, i3d_path, namespace):
         total_materials += 1
         mat_id = material.attrib.get("materialId")
         print(f"Processing material: {mat_id}")
-        pmk, is_new = process_material(material, local_pfk_lookup, file_namespace)
+        pmk, is_new = process_material(material, local_pfk_lookup, namespace)
         if pmk is None:
             continue
         materialid_to_pmk_local[mat_id] = pmk
@@ -1855,13 +1870,13 @@ def sweep_i3ds(root):
     global reused_pfks
     print(f"[INFO] Unified I3D sweep: {root}")
     for abs_path, data in iterate_files(root):
-        # print("sweep loop")
-        # print(f"abs_path =  {abs_path}")
+        print("sweep loop")
+        print(f"abs_path =  {abs_path}")
         clean, namespace, is_archive  = resolve_path(abs_path)
-        # print(f"clean =  {clean}")
-        # print(f"namespace =  {namespace}")
-        # print(f"is_archive =  {is_archive}")
-        # print(f"data =  {data}")
+        print(f"clean =  {clean}")
+        print(f"namespace =  {namespace}")
+        print(f"is_archive =  {is_archive}")
+        print(f"data =  {data}")
         # If this is a texture → ingest it directly
         if clean.lower().endswith((".png", ".dds")):
             print(f"Ingesting material file  {clean}")
@@ -1893,7 +1908,7 @@ def sweep_i3ds(root):
 # =============================================================================
 #  PMK GLOBAL BUILDER
 # =============================================================================
-def build_giants_pmks():
+def scan_materials(ingest_path):
     global GLOBAL_PFK
     global GLOBAL_PMK
     global GLOBAL_PSK
@@ -1902,7 +1917,7 @@ def build_giants_pmks():
     global LOCAL_PSK
 
     print("\n=== BUILD PMK GLOBAL ===")
-
+    start = time.time()
     if not os.path.isdir(DATA):
         print(f"[ERROR] DATA does not exist: {DATA}")
         return
@@ -1942,36 +1957,196 @@ def build_giants_pmks():
     # ---------------------------------------------------------
     # STREAM ALL I3Ds
     # ---------------------------------------------------------
-    sweep_i3ds(REPO)
+    sweep_i3ds(ingest_path)
+    elapsed = time.time() - start
+    print()
+    print(f"Scanned {total_materials + total_material_files} material items in {elapsed:.2f} seconds")
+
+    summary = (
+        f"Total materials scanned          :{total_materials}\n"
+        f"Total PMKs processed             :{total_pmks}\n"
+        f"Total PMKs added                 :{new_pmks}\n"
+        f"Total material files referenced  :{total_material_files}\n"
+        f"Total material files resolved    :{resolved_material_files}\n"
+        f"Total material files unresolved  :{unresolved_material_files}\n"
+        f"Total PFKs created               :{new_pfks}\n"
+        f"Total PFKs reused                :{reused_pfks}\n"
+        f"Total PSKs processed             :{total_psks}\n"
+        f"Total PSKs added                 :{new_psks}\n"
+        f"Total PSKs reused                :{reused_psks}"
+    )
+    elapsed_strip = f"{elapsed:.2f}".lstrip("0")
+    elapsed_time = (f"Elapsed time:                 :{elapsed_strip}")
+
+    title_text = "Summary"
+
+    summary_titles = (
+        "=============== SUMMARY ================\n"
+        "Total materials scanned         :\n"
+        "Total PMKs processed            :\n"
+        "Total PMKs added                :\n"
+        "Total material files referenced :\n"
+        "Total material files resolved   :\n"
+        "Total material files unresolved :\n"
+        "Total PFKs created              :\n"
+        "Total PFKs reused               :\n"
+        "Total PSKs processed            :\n"
+        "Total PSKs added                :\n"
+        "Total PSKs reused               :\n"
+        "---------------------------------\n"
+        "Elapsed time:                    \n"
+        "=================================\n"
+    )
+
+    summary_results = (
+        f"{total_materials}\n"
+        f"{total_pmks}\n"
+        f"{new_pmks}\n"
+        f"{total_material_files}\n"
+        f"{resolved_material_files}\n"
+        f"{unresolved_material_files}\n"
+        f"{new_pfks}\n"
+        f"{reused_pfks}\n"
+        f"{total_psks}\n"
+        f"{new_psks}\n"
+        f"{reused_psks}\n"
+    )
 
     # ---------------------------------------------------------
     # SUMMARY
     # ---------------------------------------------------------
-    print("\n================ PMK/PSK SUMMARY ================")
-    print(f"Total materials scanned:      {total_materials}")
-    print(f"Total PMKs processed:         {total_pmks}")
-    print(f"Total PMKs added:             {new_pmks}")
-    print(f"Total material files referenced:     {total_material_files}")
-    print(f"Total material files resolved:       {resolved_material_files}")
-    print(f"Total material files unresolved:     {unresolved_material_files}")
-    print(f"Total PFKs created:                  {new_pfks}")
-    print(f"Total PFKs reused:                   {reused_pfks}")
-    print(f"Total PSKs processed:         {total_psks}")
-    print(f"Total PSKs added:             {new_psks}")
-    print(f"Total PSKs reused:            {reused_psks}")
-    print("========================================================\n")
+    print("=============== SUMMARY ================")
+    print(f"Total materials scanned:            {total_materials}")
+    print(f"Total PMKs processed:               {total_pmks}")
+    print(f"Total PMKs added:                   {new_pmks}")
+    print(f"Total material files referenced:    {total_material_files}")
+    print(f"Total material files resolved:      {resolved_material_files}")
+    print(f"Total material files unresolved:    {unresolved_material_files}")
+    print(f"Total PFKs created:                 {new_pfks}")
+    print(f"Total PFKs reused:                  {reused_pfks}")
+    print(f"Total PSKs processed:               {total_psks}")
+    print(f"Total PSKs added:                   {new_psks}")
+    print(f"Total PSKs reused:                  {reused_psks}")
+    print("----------------------------------------")
+    print(f" Elapsed time:                      {elapsed:.2f}")
+    print("========================================")
     
     save_regs()
+    return summary, summary_titles, summary_results, elapsed_time, title_text
+
+# Derive the game folder cleanly
+GAME = os.path.dirname(DATA.rstrip("/\\"))
+# Full path to the EXE containing the PNG resource
+EXE_PATH = os.path.join(GAME, "FarmingSimulator2025.exe")
+# EXE_PATH = r"C:\Windows\System32\notepad.exe"
+
+print(EXE_PATH)
+
+
+shell32 = ctypes.WinDLL("shell32", use_last_error=True)
+
+ExtractIconExW = shell32.ExtractIconExW
+ExtractIconExW.argtypes = [
+    wintypes.LPCWSTR,
+    ctypes.c_int,
+    ctypes.POINTER(wintypes.HICON),
+    ctypes.POINTER(wintypes.HICON),
+    ctypes.c_uint
+]
+ExtractIconExW.restype = ctypes.c_uint
+
+
+def load_icon_from_exe_into_label2(exe_path, label, index=0):
+    large = (wintypes.HICON * 1)()
+    small = (wintypes.HICON * 1)()
+
+    ExtractIconExW(exe_path, index, large, small, 1)
+
+    hicon = large[0] or small[0]
+    if not hicon:
+        print("No icon found in EXE")
+        return
+
+    img = QImage.fromHICON(int(hicon))
+    pix = QPixmap.fromImage(img)
+    label.setPixmap(pix)
 
 def main():
     print(f"MajikModder V{VERSION}")
-    print("Starting MajikModder...\n")
-    # rename_materials_with_pmk("F:/git/Giants Software/FS25/mods/MajikTruck/file_sync/mat_test.i3d")
-    # rename_nodes_with_psk("F:/git/Giants Software/FS25/mods/MajikTruck/file_sync/mat_test.i3d")
-    # build_giants_pmks()
-    test_i3d, _, _ = resolve_path(r"F:\git\Giants Software\FS25\mods\mat_test\tree_test.i3d")
-    print(f"test_i3d = {test_i3d}")
-    generate_i3d(test_i3d)
+    print("Starting MajikModder...")
+
+    # rename_materials_with_pmk("START_DIR)
+    # rename_nodes_with_psk(START_DIR)
+    # build_giants_pmks(START_DIR)
+    # generate_i3d(START_DIR)
+
+class UI(QtWidgets.QMainWindow):
+    def __init__(self):
+            super().__init__()
+            script_dir = os.path.dirname(os.path.abspath(__file__))
+            ui_path = os.path.join(script_dir, "main.ui")
+            uic.loadUi(ui_path, self)
+            self.labelVersion.setText(f" v{VERSION} ")
+            logo_image_path = "D:/Pictures/websites/majiksunshine_animation.gif"
+            self.logoImageLabel.setPixmap(QPixmap(logo_image_path))
+            self.FS25ImageLabel.setText("FS25\nCompatible")
+            load_icon_from_exe_into_label2(EXE_PATH, self.FS25ImageLabel)
+            self.setGameDataButton.clicked.connect(self.setDataDirectory)
+            self.setGameModsButton.clicked.connect(self.setModsDirectory)
+            self.setMainWorkingButton.clicked.connect(self.setMainDirectory)
+            self.setCurrentModButton.clicked.connect(self.setModDirectory)
+            self.scan1Button.clicked.connect(self.run_scan_materials)
+
+    def run_scan_materials(self):
+        raw = self.scan1Directory.text().strip()
+        path = raw.strip('"').strip("'")     # removes both " and '
+        self.scanResults.setText("")
+        self.scanResults.setStyleSheet("")
+        self.Header1label.setText("")
+        self.Header1label.setStyleSheet("")
+        self.Footer1label.setText("")
+        self.Footer1label.setStyleSheet("")
+        self.resultsLineTop.setStyleSheet("")
+        self.resultsLineBottom.setStyleSheet("")
+        summary, summary_titles, summary_results, elapsed_time, title_text = scan_materials(path)
+        self.Header1label.setText(title_text)
+        self.Footer1label.setText(elapsed_time)
+        self.scanResults.setText(summary)
+        # self.scanResultsResult.setText(summary_results)
+        self.scanResults.setStyleSheet("background-color: #7D0000; color: white;")
+        self.Header1label.setStyleSheet("background-color: #7D0000; color: white;")
+        self.Footer1label.setStyleSheet("background-color: #7D0000; color: white;")
+        self.resultsLineTop.setStyleSheet("background-color: white;")
+        self.resultsLineBottom.setStyleSheet("background-color: white;")
+
+    def setDataDirectory(self):
+        raw = self.setGameDataDirectory.text().strip()
+        path = raw.strip('"').strip("'")
+        # store it, validate it, whatever you need
+        self.DATA = path
+
+    def setModsDirectory(self):
+        raw = self.setGameModsDirectory.text().strip()
+        path = raw.strip('"').strip("'")
+        # store it, validate it, whatever you need
+        self.MODS = path
+
+    def setMainDirectory(self):
+        raw = self.setMainWorkingDirectory.text().strip()
+        path = raw.strip('"').strip("'")
+        # store it, validate it, whatever you need
+        self.LOCAL_MODS = path
+
+    def setModDirectory(self):
+        raw = self.setCurrentModName.text().strip()
+        path = raw.strip('"').strip("'")
+        # store it, validate it, whatever you need
+        self.MOD_NAME = path
 
 if __name__ == "__main__":
     main()
+
+    app = QtWidgets.QApplication(sys.argv)
+    window = UI()
+    window.show()
+    sys.exit(app.exec())
