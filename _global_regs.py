@@ -1,31 +1,26 @@
 # _global_regs.py
-# Loads global registries for MajikModder V2
+# Global registry loader for MajikModder V2
 
 import os
-from _env import GLOBAL_YAML
 from _yaml import load_yaml, save_yaml
 
-path = f"{GLOBAL_YAML}/mm_global.yaml"
+def load_global_regs(global_yaml_path):
+    # Auto-create file if missing
+    if not os.path.isfile(global_yaml_path):
+        save_yaml(global_yaml_path, {
+            "PFKreg": {},
+            "PMKreg": {},
+            "PSKreg": {}
+        })
 
-# Auto-create file if missing
-if not os.path.isfile(path):
-    save_yaml(path, {
-        "PFKreg": {},
-        "PMKreg": {},
-        "PSKreg": {}
-    })
+    data = load_yaml(global_yaml_path)
 
-_global = load_yaml(path)
+    # Auto-heal missing keys
+    if "PFKreg" not in data:
+        data["PFKreg"] = {}
+    if "PMKreg" not in data:
+        data["PMKreg"] = {}
+    if "PSKreg" not in data:
+        data["PSKreg"] = {}
 
-# Auto-heal missing keys
-if "PFKreg" not in _global:
-    _global["PFKreg"] = {}
-if "PMKreg" not in _global:
-    _global["PMKreg"] = {}
-if "PSKreg" not in _global:
-    _global["PSKreg"] = {}
-
-GLOBAL_PFK = _global["PFKreg"]
-GLOBAL_PMK = _global["PMKreg"]
-GLOBAL_PSK = _global["PSKreg"]
-
+    return data["PFKreg"], data["PMKreg"], data["PSKreg"]

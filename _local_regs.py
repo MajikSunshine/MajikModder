@@ -1,31 +1,30 @@
 # _local_regs.py
-# Loads local registries for MajikModder V2
+# Local registry loader for MajikModder V2
 
 import os
-from _env import LOCAL_YAML, MOD_NAME
 from _yaml import load_yaml, save_yaml
 
-path = f"{LOCAL_YAML}/mm_local.yaml"
+def load_local_regs(local_yaml_path, mod_name):
+    # Auto-create file if missing
+    if not os.path.isfile(local_yaml_path):
+        save_yaml(local_yaml_path, {
+            f"{mod_name}_PFKreg": {},
+            f"{mod_name}_PMKreg": {},
+            f"{mod_name}_PSKreg": {}
+        })
 
-# Auto-create file if missing
-if not os.path.isfile(path):
-    save_yaml(path, {
-        f"{MOD_NAME}_PFKreg": {},
-        f"{MOD_NAME}_PMKreg": {},
-        f"{MOD_NAME}_PSKreg": {}
-    })
+    data = load_yaml(local_yaml_path)
 
-_local = load_yaml(path)
+    # Auto-heal missing keys
+    pfk_key = f"{mod_name}_PFKreg"
+    pmk_key = f"{mod_name}_PMKreg"
+    psk_key = f"{mod_name}_PSKreg"
 
-# Auto-heal missing keys
-if f"{MOD_NAME}_PFKreg" not in _local:
-    _local[f"{MOD_NAME}_PFKreg"] = {}
-if f"{MOD_NAME}_PMKreg" not in _local:
-    _local[f"{MOD_NAME}_PMKreg"] = {}
-if f"{MOD_NAME}_PSKreg" not in _local:
-    _local[f"{MOD_NAME}_PSKreg"] = {}
+    if pfk_key not in data:
+        data[pfk_key] = {}
+    if pmk_key not in data:
+        data[pmk_key] = {}
+    if psk_key not in data:
+        data[psk_key] = {}
 
-LOCAL_PFK = _local[f"{MOD_NAME}_PFKreg"]
-LOCAL_PMK = _local[f"{MOD_NAME}_PMKreg"]
-LOCAL_PSK = _local[f"{MOD_NAME}_PSKreg"]
-
+    return data[pfk_key], data[pmk_key], data[psk_key]
