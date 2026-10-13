@@ -10,17 +10,18 @@
 # Dependencies:
 #   - _env.py
 #   - _global_regs.py
-#   - _local_regs.py
+#   - _mod_regs.py
 #   - _yaml.py
 #
 # Notes:
 #   - Globals are system-level only.
-#   - Local registries are mod-specific and loaded from external YAML.
+#   - Mod registries are mod-specific and loaded from external YAML.
 #   - Lookup tables persist per mod but are not saved to disk.
 # ---------------------------------------------------------------------------
 import os
 import sys
 import ctypes
+import copy
 from ctypes import wintypes
 
 from PyQt6 import QtWidgets, uic, QtCore
@@ -75,8 +76,11 @@ class UI(QtWidgets.QMainWindow):
         script_dir = os.path.dirname(os.path.abspath(__file__))
         ui_path = os.path.join(script_dir, "main.ui")
         uic.loadUi(ui_path, self)
+        self.tabWidget.setCurrentIndex(0)
         self.run_flag = False
-
+        # self.A_translationVector.set_label("translation")
+        # self.B_rotationVector.set_label("rotation")
+        # self.C_scaleVector.set_label("scale")
         # UI Visual Initializations
         self.labelVersion.setText(f" v {VERSION} ")
         logo_image_path = "D:/Pictures/websites/majiksunshine_animation.gif"
@@ -85,7 +89,7 @@ class UI(QtWidgets.QMainWindow):
         self.FS25ImageLabel.setText("FS25\nCompatible")
 
         # 1. Connect tree clicks to update the display labels on the main window
-        self.MajikTreeWidget.node_selected.connect(self.update_node_display)
+        self.MajikTreeWidget.node_selected.connect(self.load_node_transforms)
         self.MajikTreeWidget.engine = self.engine
         # 2. Connect your Save and Cancel buttons (assuming they are named saveButton / cancelButton in your UI)
         self.treeSaveButton.clicked.connect(self.on_save_clicked)
@@ -98,6 +102,7 @@ class UI(QtWidgets.QMainWindow):
         self.setCurrentModButton.clicked.connect(self.setModDirectory)
         self.scan1Button.clicked.connect(self.run_scan_materials)
         self.writei3d1Button.clicked.connect(self.run_generate_i3d)
+        self.i3dSelect.currentIndexChanged.connect(self.on_i3d_selected)
 
     def load(self):
         """Lifecycle hook called by _env.startup()"""
@@ -141,7 +146,7 @@ class UI(QtWidgets.QMainWindow):
             self.engine.env.update(x)
             new_mod_name = self.engine.env["MOD_NAME"]
             print(f"new_mod_name = {new_mod_name}")
-            self.MajikTreeWidget.populate_from_psk()
+            # self.MajikTreeWidget.populate_from_psk()
         self.populate_environment()
 
     def save_main_root(self, new_root):
@@ -155,6 +160,19 @@ class UI(QtWidgets.QMainWindow):
             print(f"Successfully saved MAIN_ROOT: {new_root}")
         except Exception as e:
             print(f"Error saving MAIN_ROOT.txt: {e}")
+
+    def on_i3d_selected(self, index):
+        selected_i3d = self.i3dSelect.currentText()
+        print(f"selected_i3d = {selected_i3d}")
+        if not selected_i3d or selected_i3d == "Select None":
+            return
+        print(f"Switching workspace to: {selected_i3d}")
+        
+        # Isolate the sandbox completely from the master registry
+        self.engine.registry.LOCAL_PSK = copy.deepcopy(self.engine.registry.MOD_PSK.get(selected_i3d, {}))
+        self.tabWidget.setCurrentIndex(1)
+        self.MajikTreeWidget.populate_from_psk()
+        self.setup_transform_bindings()
 
     def populate_environment(self):
         print("--- Current Environment (env) ---")
@@ -185,15 +203,8 @@ class UI(QtWidgets.QMainWindow):
         raw = self.scan1Directory.text().strip()
         path = raw.strip('"').strip("'")
         self.clear_display1()
-        # Clear previous scan styles/texts
-        #self.scanResults.setText("")
-        #self.scanResults.setStyleSheet("")
-        #self.Header1label.setText("")
-        #self.Header1label.setStyleSheet("")
-        #self.Footer1label.setText("")
-        #self.Footer1label.setStyleSheet("")
-        #self.resultsLineTop.setStyleSheet("")
-        #self.resultsLineBottom.setStyleSheet("")
+        self.i3dSelect.clear()
+        self.i3dSelect.addItem("Select None")
         
         # Route through engine if scan functionality exists
         if hasattr(self.engine, "scan_materials"):
@@ -201,17 +212,12 @@ class UI(QtWidgets.QMainWindow):
         else:
             summary, elapsed_time, title_text = "Scan logic pending integration in engine", "0.0s", "Scan Results"
         self.set_display1(title_text, summary, elapsed_time)
-        #self.Header1label.setText(title_text)
-        #self.Footer1label.setText(elapsed_time)
-        #self.scanResults.setText(summary)
+        # print("run_scan_materials is calling populate_from_psk")
+        # self.MajikTreeWidget.populate_from_psk()
+        # self.setup_transform_bindings()
         
         # Apply warning/success theme styling
         #style_sheet = "background-color: #7D0000; color: white;"
-        #self.scanResults.setStyleSheet(style_sheet)
-        #self.Header1label.setStyleSheet(style_sheet)
-        #self.Footer1label.setStyleSheet(style_sheet)
-        #self.resultsLineTop.setStyleSheet("background-color: white;")
-        #self.resultsLineBottom.setStyleSheet("background-color: white;")
 
     def run_generate_i3d(self):
         raw = self.writei3d1Directory.text().strip()
@@ -221,10 +227,10 @@ class UI(QtWidgets.QMainWindow):
             print("[WARN] No I3D output path provided.")
             return
 
-        # Resolve path: use absolute path as-is, otherwise join with LOCAL_REPO
+        # Resolve path: use absolute path as-is, otherwise join with MOD_REPO
         if not os.path.isabs(i3d_file):
-            local_repo = self.engine.env.get("LOCAL_REPO", script_dir)
-            i3d_file = os.path.join(local_repo, i3d_file)
+            mod_repo = self.engine.env.get("MOD_REPO", script_dir)
+            i3d_file = os.path.join(mod_repo, i3d_file)
 
         generate_i3d(output_path=i3d_file, engine=self.engine)
     
@@ -257,42 +263,197 @@ class UI(QtWidgets.QMainWindow):
     # ----------------
     # treewidge calls
     # ----------------
-    def update_node_display(self, psk_id, node_name, node_path):
+    def update_node_display(self):
         """Updates the main window's display labels when a node is clicked."""
+        print("update_node_display")
         mod_name = self.engine.env["MOD_NAME"]
         mod_name = f"{mod_name}.i3d"
-        psk_reg = self.engine.registry.LOCAL_PSK[mod_name][psk_id]
+        selected_items = self.MajikTreeWidget.selectedItems()
+        item = selected_items[0]
+        psk_id = item.text(2)
+        psk_reg = self.engine.registry.LOCAL_PSK[psk_id]
+        node_type = psk_reg.get("node_tag", "").lower()
         self.display_psk.setText(psk_id)
-        self.display_psk_name.setText(node_name)
-        self.display_psk_path.setText(node_path)
-        self.display_psk_type.setText(psk_reg["type"])
+        self.display_psk_name.setText(psk_reg.get("node_name"))
+        self.display_psk_path.setText(psk_reg.get("node_path"))
+        self.display_psk_type.setText(psk_reg.get("node_type"))
+        # Set label values
+        self.A_translationVector.set_label("mudtranslation")
+        self.B_rotationVector.set_label("mudrotation")
+        self.C_scaleVector.set_label("mudscale")
+        print(f"node_type = {node_type}")
+        # set page based on node type
+        if node_type == "light":
+            self.stackedWidget.setCurrentWidget(self.Lights)
+                        # Light & Camera Node Properties
+            light_type = psk_reg.get("type", "")
+            if light_type:
+                self.lightTypeComboBox.setCurrentText(light_type.capitalize())
+            print(psk_reg.get("color"))
+            self.colorVector3DWidget.set_label("mudColor")
+            self.colorVector3DWidget.set_vector_string(str(psk_reg.get("color", "0 0 0")))
+            
+            # Checkboxes for emission and shadows
+            self.emitDiffuseCheckBox.setChecked(str(psk_reg.get("emitDiffuse", "false")).lower() == "true")
+            self.emitSpecularCheckBox.setChecked(str(psk_reg.get("emitSpecular", "false")).lower() == "true")
+            self.castShadowMapCheckBox.setChecked(str(psk_reg.get("castShadowMap", "false")).lower() == "true")
+            
+            # Numeric / Float attributes
+            self.depthMapBiasDoubleSpinBox.setValue(float(psk_reg.get("depthMapBias", "0.0012")))
+            self.depthMapSlopeScaleBiasSpinBox.setValue(int(psk_reg.get("depthMapSlopeScaleBias", "2")))
+            self.depthMapSlopeClampDoubleSpinBox.setValue(float(psk_reg.get("depthMapSlopeClamp", "0.0005")))
+            self.shadowFarDistanceDoubleSpinBox.setValue(float(psk_reg.get("shadowFarDistance", "1000")))
+            self.shadowExtrusionDistanceDoubleSpinBox.setValue(float(psk_reg.get("shadowExtrusionDistance", "200")))
+            self.softShadowsLightSizeDoubleSpinBox.setValue(float(psk_reg.get("softShadowsLightSize", "0.01")))
+            self.softShadowsLightDistanceDoubleSpinBox.setValue(float(psk_reg.get("softShadowsLightDistance", "15")))
+            self.softShadowsDepthBiasFactorDoubleSpinBox.setValue(float(psk_reg.get("softShadowsDepthBiasFactor", "5")))
+            self.softShadowsMaxPenumbraSizeDoubleSpinBox.setValue(float(psk_reg.get("softShadowsMaxPenumbraSize", "0.5")))
+            self.rangeSpinBox.setValue(int(psk_reg.get("range", "500")))
+            self.coneAngleSpinBox.setValue(int(psk_reg.get("coneAngle", "60")))
+            self.dropOffSpinBox.setValue(int(psk_reg.get("dropOff", "5")))
+            
+            # Resolution spinbox (integer)
+            self.depthMapResolutionSpinBox.setValue(int(psk_reg.get("depthMapResolution", "1024")))
+        elif node_type == "camera":
+            self.stackedWidget.setCurrentWidget(self.Cameras)
+        elif node_type == "shape":
+            self.stackedWidget.setCurrentWidget(self.Shapes)
+            # Set radio buttons based on individual binary registry values
+            self.RadioButtonRigidBodyNone.setChecked(True)
+            self.radioButtondynamic.setChecked(str(psk_reg.get("dynamic", "false")).lower() == "true")
+            self.radioButtonkinematic.setChecked(str(psk_reg.get("kinematic", "false")).lower() == "true")
+            self.radioButtonstatic.setChecked(str(psk_reg.get("static", "false")).lower() == "true")
+
+            # Set checkboxes based on registry values
+            self.compoundCheckBox.setChecked(str(psk_reg.get("compound", "false")).lower() == "true")
+            self.compoundChildCheckBox.setChecked(str(psk_reg.get("compoundChild", "false")).lower() == "true")
+            self.nonRenderableCheckBox.setChecked(psk_reg.get("nonRenderable", "false").lower() == "true")
+
+            self.decalLayerSpinBox.setValue(int(psk_reg.get("decalLayer", 0)))
+            self.shapeClipDistanceSpinBox.setValue(int(psk_reg.get("clipDistance", 0)))
+            self.densityDoubleSpinBox.setValue(float(psk_reg.get("density", 0.0)))
+            self.collisionFilterGroupLineEdit.setText(psk_reg.get("collisionFilterGroup", ""))
+            self.collisionFilterMaskLineEdit.setText(psk_reg.get("collisionFilterMask", ""))
+
+            # Checkboxes defaulting to "false" when omitted
+            self.castsShadowsCheckBox.setChecked(psk_reg.get("castsShadows", "false").lower() == "true")
+            self.receiveShadowsCheckBox.setChecked(psk_reg.get("receiveShadows", "false").lower() == "true")
+            self.distanceBlendingCheckBox.setChecked(psk_reg.get("distanceBlending", "false").lower() == "true")
+
+            # Checkboxes that default to "true" or have specific behaviors when active/omitted
+            self.nonRenderableCheckBox.setChecked(psk_reg.get("nonRenderable", "false").lower() == "true")
+            self.occluderCheckBox.setChecked(psk_reg.get("occluder", "false").lower() == "true")
+            self.terrainDecalCheckBox.setChecked(psk_reg.get("terrainDecal", "false").lower() == "true")
+            self.doubleSidedCheckBox.setChecked(psk_reg.get("doubleSided", "false").lower() == "true")
+            self.materialHolderCheckBox.setChecked(psk_reg.get("materialHolder", "false").lower() == "true")
+        else:
+            self.stackedWidget.setCurrentWidget(self.Transforms)
 
     def on_save_clicked(self):
-        # Grab mod_name from wherever your UI tracks it (e.g., a dropdown or engine state)
-        mod_name = self.engine.env["MOD_NAME"]
-        
-        # Call the tree widget's serialization method
+        # 1. Force the tree to write its current layout into LOCAL_PSK first
         success = self.MajikTreeWidget.save_tree_to_registry()
         if not success:
             return
-        
-        # Package and save to YAML using the environment path
+
+        # 2. Get the active i3d filename to know which slot in MOD_PSK to update
+        selected_i3d = self.i3dSelect.currentText()
+        if not selected_i3d:
+            print("[ERROR] No i3d selected for saving.")
+            return
+
+        # 3. Commit the sandbox (LOCAL_PSK) back into the master mod registry (MOD_PSK)
+        # Using deepcopy here ensures MOD_PSK gets a clean, independent snapshot
+        self.engine.registry.MOD_PSK[selected_i3d] = copy.deepcopy(self.engine.registry.LOCAL_PSK)
+
+        # 4. Package and flush to YAML
+        mod_name = self.engine.env["MOD_NAME"]
         payload = {
-            f"{mod_name}_PFKreg": self.engine.registry.LOCAL_PFK,
-            f"{mod_name}_PMKreg": self.engine.registry.LOCAL_PMK,
-            f"{mod_name}_PSKreg": self.engine.registry.LOCAL_PSK
+            f"{mod_name}_PFKreg": self.engine.registry.MOD_PFK,
+            f"{mod_name}_PMKreg": self.engine.registry.MOD_PMK,
+            f"{mod_name}_PSKreg": self.engine.registry.MOD_PSK
         }
         
-        local_yaml = self.engine.env.get("LOCAL_YAML") if self.engine.env else None
-        if local_yaml:
-            save_yaml(local_yaml, payload)
-            print(f"[INFO] Registry saved successfully to {local_yaml}.")
+        mod_yaml = self.engine.env["MOD_YAML"]
+        save_yaml(mod_yaml, payload)
+        print(f"[INFO] Registry committed for '{selected_i3d}' and saved successfully to {mod_yaml}.")
 
     def on_cancel_clicked(self):
         # Discard UI changes and repopulate the tree straight from the clean in-memory registry
-        mod_name = self.engine.env["MOD_NAME"]
+        selected_i3d = self.i3dSelect.currentText()
+        print(f"selected_i3d = {selected_i3d}")
+        self.engine.registry.LOCAL_PSK = copy.deepcopy(self.engine.registry.MOD_PSK.get(selected_i3d, {}))
         self.MajikTreeWidget.populate_from_psk()
         print("[INFO] UI edits discarded; tree reset from memory.")
+
+    # ----------------
+    # vector calls
+    # ----------------
+    def setup_transform_bindings(self):
+        print("setup_transform_bindings")
+        self.MajikTreeWidget.itemSelectionChanged.connect(self.load_node_transforms)
+        
+        # Added color widget to your original tuple
+        for widget in (self.A_translationVector, self.B_rotationVector, self.C_scaleVector, self.colorVector3DWidget):
+            widget.spin_x.valueChanged.connect(self.save_node_transforms)
+            widget.spin_y.valueChanged.connect(self.save_node_transforms)
+            widget.spin_z.valueChanged.connect(self.save_node_transforms)
+
+    def load_node_transforms(self):
+        print("load_node_transforms")
+        selected_items = self.MajikTreeWidget.selectedItems()
+        if not selected_items:
+            return
+            
+        item = selected_items[0]
+        psk_id = item.text(2)
+        entry = self.engine.registry.LOCAL_PSK.get(psk_id)
+        if not entry:
+            return
+            
+        # Added color widget to your original blockSignals tuple
+        for widget in (self.A_translationVector, self.B_rotationVector, self.C_scaleVector, self.colorVector3DWidget):
+            widget.spin_x.blockSignals(True)
+            widget.spin_y.blockSignals(True)
+            widget.spin_z.blockSignals(True)
+
+        self.A_translationVector.set_vector_string(entry.get("translation", "0 0 0"))
+        self.B_rotationVector.set_vector_string(entry.get("rotation", "0 0 0"))
+        self.C_scaleVector.set_vector_string(entry.get("scale", "1 1 1"))
+        print(entry.get("node_tag"))
+        # Light-only color check
+        if str(entry.get("node_tag", "")).lower() == "light":
+            self.colorVector3DWidget.setEnabled(True)
+            self.colorVector3DWidget.set_vector_string(entry.get("color", "1 1 1"))
+        else:
+            # self.colorVector3DWidget.clear()
+            self.colorVector3DWidget.setEnabled(False)
+
+        # Added color widget to your original unblock tuple
+        for widget in (self.A_translationVector, self.B_rotationVector, self.C_scaleVector, self.colorVector3DWidget):
+            widget.spin_x.blockSignals(False)
+            widget.spin_y.blockSignals(False)
+            widget.spin_z.blockSignals(False)
+
+        self.update_node_display()
+
+    def save_node_transforms(self):
+        selected_items = self.MajikTreeWidget.selectedItems()
+        if not selected_items:
+            return
+            
+        item = selected_items[0]
+        psk_id = item.text(2)
+        entry = self.engine.registry.LOCAL_PSK.get(psk_id)
+        if not entry:
+            return
+
+        entry["translation"] = self.A_translationVector.get_vector_string()
+        entry["rotation"] = self.B_rotationVector.get_vector_string()
+        entry["scale"] = self.C_scaleVector.get_vector_string()
+        
+        # Save color only if it's active for a light node
+        if str(entry.get("node_tag", "")).lower() == "light" and self.colorVector3DWidget.isEnabled():
+            entry["color"] = self.colorVector3DWidget.get_vector_string()
 
 def main():
     print("MajikModder")
@@ -309,6 +470,7 @@ def main():
     
     # 2. Instantiate UI window first, providing the engine reference
     ui = UI(engine)
+    engine.ui = ui
     ui.show()
     
     # 3. Run startup sequence using the live window (fulfilling ui.load() and UI text reading/writing)
@@ -331,10 +493,10 @@ def save_regs():
         "PSKreg": GLOBAL_PSK
     })
 
-    save_yaml(LOCAL_YAML, {
-        f"{MOD_NAME}_PFKreg": LOCAL_PFK,
-        f"{MOD_NAME}_PMKreg": LOCAL_PMK,
-        f"{MOD_NAME}_PSKreg": LOCAL_PSK
+    save_yaml(MOD_YAML, {
+        f"{MOD_NAME}_PFKreg": MOD_PFK,
+        f"{MOD_NAME}_PMKreg": MOD_PMK,
+        f"{MOD_NAME}_PSKreg": MOD_PSK
     })
 
 def walk_and_ingest(root, filter_rules):

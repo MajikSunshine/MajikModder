@@ -1,6 +1,6 @@
 # _widgets.py
 from PyQt6 import QtWidgets, QtCore
-from  _local_regs import load_local_regs
+from  _mod_regs import load_mod_regs
 from _yaml import load_yaml, save_yaml
 
 class MajikTreeWidget(QtWidgets.QTreeWidget):
@@ -23,104 +23,53 @@ class MajikTreeWidget(QtWidgets.QTreeWidget):
         self.itemClicked.connect(self.on_item_clicked)
 
     def populate_from_psk(self):
-            """
-            Populates the tree using local PSK registry, sorting numerically 
-            via raw_path integer lists and using raw_path tuples for clean hierarchy mapping.
-            """
-            self.clear()
-            print(self.engine.env)
-            mod_name = self.engine.env["MOD_NAME"]
-            psk_registry = self.engine.registry.LOCAL_PSK
-            if not psk_registry:
-                return
+        self.clear()
+        print("populate_from_psk responding...")
+        nodes_data = self.engine.registry.LOCAL_PSK
+        if not nodes_data:
+            print("nodes_data is empty")
+            return
+        # Store tuples of (psk_id, entry) to avoid mutating the entry dict
+        entries_to_process = []
+        for psk_id, entry in nodes_data.items():
+            entries_to_process.append((str(psk_id), entry))
 
-            target_i3d = f"{mod_name}.i3d"
-            available_i3d_files = list(psk_registry.keys())
+        def get_sort_key(item_tuple):
+            _, entry = item_tuple
+            raw = entry["raw_path"]
+            if isinstance(raw, list):
+                return raw
+            return [int(x.strip()) for x in raw.split(",")]
 
-            matching_i3d_key = None
-            for key in available_i3d_files:
-                if key == target_i3d or key == mod_name:
-                    matching_i3d_key = key
-                    break
+        sorted_entries = sorted(entries_to_process, key=get_sort_key)
+        path_item_map = {}
+
+        for psk_id, entry in sorted_entries:
+            # Use the local psk_id variable directly for the tree item column
+            item = QtWidgets.QTreeWidgetItem([entry["name"], entry["path"], psk_id])
             
-            if not matching_i3d_key and len(available_i3d_files) == 1:
-                matching_i3d_key = available_i3d_files[0]
+            raw_path = entry["raw_path"]
+            if isinstance(raw_path, str):
+                raw_path = [int(x.strip()) for x in raw_path.split(",")]
 
-            if not matching_i3d_key or matching_i3d_key not in psk_registry:
-                print(f"[INFO] No matching i3d data found for '{target_i3d}' in local PSK registry.")
-                return
+            parent_item = None
+            if len(raw_path) > 1:
+                parent_raw_path = tuple(raw_path[:-1])
+                parent_item = path_item_map[parent_raw_path]
 
-            nodes_data = psk_registry[matching_i3d_key]
-            if not nodes_data:
-                return
+            if parent_item:
+                parent_item.addChild(item)
+            else:
+                self.addTopLevelItem(item)
 
-            entries_to_process = []
-            if isinstance(nodes_data, dict):
-                # nodes_data is keyed by psk_id (e.g., {'4569': {entry_dict}})
-                for psk_id, entry in nodes_data.items():
-                    if isinstance(entry, dict):
-                        # Ensure psk_id is attached or accessible in the entry processing
-                        entry["_psk_id"] = str(psk_id)
-                        entries_to_process.append(entry)
-            elif isinstance(nodes_data, list):
-                entries_to_process = nodes_data
+            path_item_map[tuple(raw_path)] = item
 
-            # Helper to normalize and get sort key from raw_path
-            def get_sort_key(entry):
-                raw = entry.get("raw_path")
-                if isinstance(raw, list):
-                    return raw
-                elif isinstance(raw, str):
-                    # Handle comma-separated string storage if applicable
-                    return [int(x.strip()) for x in raw.split(",") if x.strip().isdigit()]
-                
-                # Fallback if raw_path is missing
-                path_str = entry.get("path", "")
-                return [int(t) for t in path_str.replace(">", "|").split("|") if t.isdigit()]
-
-            sorted_entries = sorted(entries_to_process, key=get_sort_key)
-
-            # Track items by tuple of raw_path for effortless parent lookup
-            path_item_map = {}
-
-            for entry in sorted_entries:
-                node_name = entry.get("name", "Unnamed")
-                node_path = entry.get("path", "")
-                psk_id = entry.get("_psk_id", "")
-                
-                raw = entry.get("raw_path", [])
-                if isinstance(raw, str):
-                    raw_path = [int(x.strip()) for x in raw.split(",") if x.strip().isdigit()]
-                else:
-                    raw_path = list(raw)
-
-                if not node_path or not psk_id:
-                    continue
-
-                # Create item with 3 columns: [Name, Path, PSK ID]
-                item = QtWidgets.QTreeWidgetItem([node_name, node_path, psk_id])
-
-                # Determine parent using raw_path tuple slicing (e.g., [0, 2, 1] parent is [0, 2])
-                parent_item = None
-                if len(raw_path) > 1:
-                    parent_raw_path = tuple(raw_path[:-1])
-                    parent_item = path_item_map.get(parent_raw_path)
-
-                if parent_item:
-                    parent_item.addChild(item)
-                else:
-                    self.addTopLevelItem(item)
-
-                # Map this item's raw_path tuple for any future children
-                path_item_map[tuple(raw_path)] = item
-
-            self.expandAll()
-            print(f"[INFO] Populated tree cleanly with {len(sorted_entries)} numerically sorted nodes from {matching_i3d_key}.")
+        self.expandAll()
 
     def dropEvent(self, event):
         super().dropEvent(event)
         self.recalculate_giants_paths()
-        self.save_tree_to_registry()
+        # self.save_tree_to_registry()
         print("[INFO] Tree node moved. Giants paths recalculated.")
 
     def recalculate_giants_paths(self):
@@ -167,66 +116,32 @@ class MajikTreeWidget(QtWidgets.QTreeWidget):
                 self._update_node_path(child_item, child_path)
 
     def save_tree_to_registry(self):
-            """
-            Scans the current QTreeWidget state and updates the in-memory 
-            psk_registry dictionary with new paths, raw_paths, and names 
-            using column 2 for direct PSK ID lookups.
-            """
-            psk_registry = self.engine.registry.LOCAL_PSK
-            mod_name = self.engine.env["MOD_NAME"]
-            target_i3d = f"{mod_name}.i3d"
+        nodes_data = self.engine.registry.LOCAL_PSK
+        
+        def process_item_node(item, parent_raw_path, index_in_parent):
+            current_raw_path = parent_raw_path + [index_in_parent]
             
-            # Locate the correct i3d dictionary in the registry
-            if target_i3d not in psk_registry:
-                keys = list(psk_registry.keys())
-                if len(keys) == 1:
-                    target_i3d = keys[0]
-                else:
-                    print(f"[ERROR] Could not find target i3d '{target_i3d}' in registry for saving.")
-                    return False
+            if len(current_raw_path) == 1:
+                current_path_str = f"{current_raw_path[0]}>"
+            elif len(current_raw_path) == 2:
+                current_path_str = f"{current_raw_path[0]}>{current_raw_path[1]}"
+            else:
+                current_path_str = f"{current_raw_path[0]}>" + "|".join(map(str, current_raw_path[1:]))
 
-            nodes_data = psk_registry[target_i3d]
+            psk_id = item.text(2)
+            found_entry = nodes_data[psk_id] # Will KeyError if ID isn't found
             
-            # Helper recursive function to walk the tree and generate paths
-            def process_item_node(item, parent_raw_path, index_in_parent):
-                # Build the current node's raw_path list
-                current_raw_path = parent_raw_path + [index_in_parent]
-                
-                # Determine Giants path string format
-                if len(current_raw_path) == 1:
-                    current_path_str = f"{current_raw_path[0]}>"
-                elif len(current_raw_path) == 2:
-                    current_path_str = f"{current_raw_path[0]}>{current_raw_path[1]}"
-                else:
-                    root_idx = current_raw_path[0]
-                    sub_indices = "|".join(map(str, current_raw_path[1:]))
-                    current_path_str = f"{root_idx}>{sub_indices}"
+            found_entry["name"] = item.text(0)
+            found_entry["path"] = current_path_str
+            found_entry["raw_path"] = ",".join(map(str, current_raw_path))
 
-                node_name = item.text(0)
-                psk_id = item.text(2)  # Directly grab the PSK ID from column 2!
-                
-                # Direct O(1) dictionary lookup using the PSK ID key
-                found_entry = nodes_data.get(psk_id)
-                
-                if found_entry:
-                    found_entry["name"] = node_name
-                    found_entry["path"] = current_path_str
-                    found_entry["raw_path"] = current_raw_path
-                else:
-                    print(f"[WARNING] PSK ID '{psk_id}' from tree not found in registry nodes_data.")
+            for child_idx in range(item.childCount()):
+                process_item_node(item.child(child_idx), current_raw_path, child_idx)
 
-                # Recursively process children
-                for child_idx in range(item.childCount()):
-                    child_item = item.child(child_idx)
-                    process_item_node(child_item, current_raw_path, child_idx)
+        for top_idx in range(self.topLevelItemCount()):
+            process_item_node(self.topLevelItem(top_idx), [], top_idx)
 
-            # Loop through top-level items in the tree widget
-            for top_idx in range(self.topLevelItemCount()):
-                top_item = self.topLevelItem(top_idx)
-                process_item_node(top_item, [], top_idx)
-
-            print(f"[INFO] Tree state successfully serialized back into in-memory registry for {target_i3d}.")
-            return True
+        return True
 
     def on_item_clicked(self, item, column):
             # Extract values directly from the tree columns
@@ -254,26 +169,52 @@ class MajikTreeWidget(QtWidgets.QTreeWidget):
             # detail_window.exec() # or .show()
             pass
 
-    def on_save_clicked(self, mod_name):
-        # 1. Serialize the tree state directly into the in-memory LOCAL_PSK dictionary
-        success = self.MajikTreeWidget.save_tree_to_registry(self.engine.registry.LOCAL_PSK, mod_name)
-        if not success:
-            return
-        # 2. Package all three local registries using the passed mod_name
-        payload = {
-            f"{mod_name}_PFKreg": self.engine.registry.LOCAL_PFK,
-            f"{mod_name}_PMKreg": self.engine.registry.LOCAL_PMK,
-            f"{mod_name}_PSKreg": self.engine.registry.LOCAL_PSK
-        }
-        # 3. Retrieve the path from the environment and save via save_yaml
-        local_yaml = self.env.get("LOCAL_YAML") if self.env else None
-        if local_yaml:
-            save_yaml(local_yaml, payload)
-            print(f"[INFO] Registry saved successfully to {local_yaml}.")
-        else:
-            print("[ERROR] LOCAL_YAML path is missing from environment.")
+class Vector3DWidget(QtWidgets.QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.layout = QtWidgets.QVBoxLayout(self)
+        self.layout.setContentsMargins(0, 0, 0, 0)
+        
+        # Always create the label container (hidden by default if empty)
+        self.label = QtWidgets.QLabel()
+        self.label.hide()
+        self.layout.addWidget(self.label)
+        
+        self.spin_x = QtWidgets.QDoubleSpinBox()
+        self.spin_y = QtWidgets.QDoubleSpinBox()
+        self.spin_z = QtWidgets.QDoubleSpinBox()
+        
+        for spin in (self.spin_x, self.spin_y, self.spin_z):
+            spin.setRange(-100000.0, 100000.0)
+            spin.setDecimals(4)
+            spin.setSingleStep(0.1)
+            self.layout.addWidget(spin)
 
-    def on_cancel_clicked(self):
-        # Just re-populate from the existing in-memory registry, discarding UI edits
-        self.MajikTreeWidget.populate_from_psk(self.engine.registry.LOCAL_PSK, self.current_mod_name)
-        print("[INFO] UI edits discarded; tree reset from memory.")
+    def set_label(self, text):
+        """Sets the label text dynamically after UI initialization."""
+        print(f"set_label = {text}")
+        self.label.setText(text)
+        if text:
+            self.label.show()
+        else:
+            self.label.hide()
+
+    def set_vector_string(self, val_str):
+        print(f"val_str = {val_str}")
+        if not val_str:
+            self.set_values(0.0, 0.0, 0.0)
+            return
+        try:
+            parts = [float(x) for x in val_str.split()]
+            if len(parts) == 3:
+                self.set_values(parts[0], parts[1], parts[2])
+        except (ValueError, AttributeError):
+            self.set_values(0.0, 0.0, 0.0)
+
+    def get_vector_string(self):
+        return f"{self.spin_x.value()} {self.spin_y.value()} {self.spin_z.value()}"
+
+    def set_values(self, x, y, z):
+        self.spin_x.setValue(float(x))
+        self.spin_y.setValue(float(y))
+        self.spin_z.setValue(float(z))

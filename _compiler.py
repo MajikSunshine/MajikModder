@@ -75,12 +75,12 @@ def rename_nodes_with_psk(i3d_path, engine):
     engine.save_regs()
 
     global_yaml = engine.env.get("GLOBAL_YAML", "")
-    local_yaml = engine.env.get("LOCAL_YAML", "")
+    mod_yaml = engine.env.get("MOD_YAML", "")
 
     print(f"[INFO] Nodes renamed: {renamed_count}")
     print(f"[INFO] Nodes skipped: {skipped_count}")
-    print(f"[INFO] Global registry updated: {global_yaml}/mm_global.yaml")
-    print(f"[INFO] Local registry updated: {local_yaml}/mm_global.yaml")
+    print(f"[INFO] Global registry updated: {global_yaml}/global.yaml")
+    print(f"[INFO] Mod registry updated: {mod_yaml}/mod.yaml")
     print("[DONE] Node rename complete.\n")
 
 def rename_materials_with_pmk(i3d_path, engine):
@@ -144,12 +144,12 @@ def rename_materials_with_pmk(i3d_path, engine):
     engine.save_regs()
 
     global_yaml = engine.env.get("GLOBAL_YAML", "")
-    local_yaml = engine.env.get("LOCAL_YAML", "")
+    mod_yaml = engine.env.get("MOD_YAML", "")
 
     print(f"[INFO] Materials renamed: {renamed_count}")
     print(f"[INFO] Materials skipped: {skipped_count}")
-    print(f"[INFO] Global PMK registry updated: {global_yaml}/mm_global.yaml")
-    print(f"[INFO] Local PMK registry updated: {local_yaml}/mm_global.yaml")
+    print(f"[INFO] Global PMK registry updated: {global_yaml}/global.yaml")
+    print(f"[INFO] Mod PMK registry updated: {mod_yaml}/mod.yaml")
     print("[DONE] Material rename complete.\n")
 
 def write_i3d_blob(root, i3d_path):
@@ -212,7 +212,7 @@ def write_i3d_header(i3d_name: str):
 
 def write_files_block(root, engine, pfk_list=None):
     """
-    Writes the <Files> block using LOCAL_PFK from the registry.
+    Writes the <Files> block using MOD_PFK from the registry.
     Each PFK entry may contain multiple source file paths.
     """
     files_node = ET.SubElement(root, "Files")
@@ -220,14 +220,14 @@ def write_files_block(root, engine, pfk_list=None):
     files_node.tail = "\n\n  "
 
     # Fallback to engine registry if explicit list not provided
-    local_pfk = pfk_list if pfk_list is not None else engine.registry.LOCAL_PFK
-    if not local_pfk:
-        local_pfk = {}
+    mod_pfk = pfk_list if pfk_list is not None else engine.registry.MOD_PFK
+    if not mod_pfk:
+        mod_pfk = {}
 
     file_id = 0
     total_items = sum(len(entry.get("source", [])) for entry in local_pfk.values())
 
-    for pfk, entry in local_pfk.items():
+    for pfk, entry in mod_pfk.items():
         for src in entry.get("source", []):
             if not src:
                 continue
@@ -245,21 +245,21 @@ def write_files_block(root, engine, pfk_list=None):
 
 def write_materials_block(root, engine, pmk_list=None):
     """
-    Writes the <Materials> block using LOCAL_PMK from the registry.
+    Writes the <Materials> block using MOD_PMK from the registry.
     """
     materials_node = ET.SubElement(root, "Materials")
     materials_node.text = "\n    "
     materials_node.tail = "\n\n  "
 
     # Fallback to engine registry if explicit list not provided
-    local_pmk = pmk_list if pmk_list is not None else engine.registry.LOCAL_PMK
-    if not local_pmk:
-        local_pmk = {}
+    mod_pmk = pmk_list if pmk_list is not None else engine.registry.MOD_PMK
+    if not mod_pmk:
+        mod_pmk = {}
 
-    total = len(local_pmk)
+    total = len(mod_pmk)
     count = 0
     
-    for pmk_sha1, pmk in local_pmk.items():
+    for pmk_sha1, pmk in mod_pmk.items():
         mat_elem = ET.SubElement(materials_node, "Material")
         mat_elem.set("materialId", str(count))
         mat_elem.set("name", pmk.get("materialName", "UnnamedMaterial"))
@@ -328,18 +328,18 @@ def write_shapes_block(root, engine=None):
 
 def write_scene_block(root, engine, psk_list=None):
     """
-    Constructs the <Scene> node hierarchy using LOCAL_PSK from the registry.
+    Constructs the <Scene> node hierarchy using MOD_PSK from the registry.
     """
     # Fallback to engine registry if explicit list not provided
-    local_psk = psk_list if psk_list is not None else engine.registry.LOCAL_PSK
-    if not local_psk:
-        print("[WARN] LOCAL_PSK is empty; scene block will be empty.")
+    mod_psk = psk_list if psk_list is not None else engine.registry.MOD_PSK
+    if not mod_psk:
+        print("[WARN] MOD_PSK is empty; scene block will be empty.")
         scene = ET.SubElement(root, "Scene")
         scene.text = ""
         return
 
     # Use the first I3D registry entry
-    i3d_name, psk_table = next(iter(local_psk.items()))
+    i3d_name, psk_table = next(iter(mod_psk.items()))
     by_id = psk_table
     children_map = {k: v.get("children", []) for k, v in by_id.items()}
     parent_map = {k: v.get("parent") for k, v in by_id.items()}
@@ -394,7 +394,7 @@ def write_scene_block(root, engine, psk_list=None):
     scene.text = ""
 
     def write_attrs(node, psk):
-        skip = {"type", "children", "parent", "psk", "i3d_name", "namespace", "sha", "id", "slotCount", "path"}
+        skip = {"node_tag", "children", "parent", "psk", "i3d_name", "namespace", "sha", "id", "slotCount", "path"}
         for key, value in psk.items():
             if key in skip:
                 continue
@@ -409,7 +409,7 @@ def write_scene_block(root, engine, psk_list=None):
 
     def build_xml(psk_id, xml_parent):
         psk = by_id[psk_id]
-        tag = psk.get("type", "TransformGroup")
+        tag = psk.get("node_tag", "TransformGroup")
         xml_node = ET.SubElement(xml_parent, tag)
         write_attrs(xml_node, psk)
 
@@ -487,19 +487,19 @@ def write_i3d_footer(root, output_path: str):
         """
         Resolve identity key + core name for PMK / PSK / PFK.
         registry_type: "PMK", "PSK", "PFK"
-        use_local: True = use LOCAL registry, False = use GLOBAL registry
+        use_local: True = use MOD registry, False = use GLOBAL registry
         """
         # Select registry + field name from self.registry
         if registry_type == "PMK":
-            reg = self.registry.LOCAL_PMK if use_local else self.registry.GLOBAL_PMK
+            reg = self.registry.MOD_PMK if use_local else self.registry.GLOBAL_PMK
             field = "materialName"
 
         elif registry_type == "PSK":
-            reg = self.registry.LOCAL_PSK if use_local else self.registry.GLOBAL_PSK
+            reg = self.registry.MOD_PSK if use_local else self.registry.GLOBAL_PSK
             field = "name" 
 
         elif registry_type == "PFK":
-            reg = self.registry.LOCAL_PFK if use_local else self.registry.GLOBAL_PFK
+            reg = self.registry.MOD_PFK if use_local else self.registry.GLOBAL_PFK
             field = "fileName"
 
         else:

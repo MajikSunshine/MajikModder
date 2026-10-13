@@ -1,6 +1,5 @@
 # engine.py
 
-
 import os
 import hashlib
 import json
@@ -20,7 +19,7 @@ class Engine:
 
         self.env = {}   # environment dictionary (UI will assign this)
         self.registry = Registry()   # You already created this
-
+        self.ui = None
         self.total_materials = 0
         self.total_pmks = 0
         self.new_pmks = 0
@@ -162,18 +161,18 @@ class Engine:
                 - filesystem .zip archives
                 - internal ZIP paths ($mods/<modname>/<internal_path>)
             """
-            print(f"[INFO] Unified I3D sweep: {root}")
+            # print(f"[INFO] Unified I3D sweep: {root}")
             for abs_path, data in self.iterate_files(root):
-                print("sweep loop")
-                print(f"abs_path =  {abs_path}")
+                # print("sweep loop")
+                # print(f"abs_path =  {abs_path}")
                 clean, namespace, is_archive  = self.resolve_path(abs_path)
-                print(f"clean =  {clean}")
-                print(f"namespace =  {namespace}")
-                print(f"is_archive =  {is_archive}")
-                print(f"data =  {data}")
+                # print(f"clean =  {clean}")
+                # print(f"namespace =  {namespace}")
+                # print(f"is_archive =  {is_archive}")
+                # print(f"data =  {data}")
                 # If this is a texture → ingest it directly
                 if clean.lower().endswith((".png", ".dds")):
-                    print(f"Ingesting material file  {clean}")
+                    # print(f"Ingesting material file  {clean}")
                     sha, pfk, pfk_is_new = self.hash_and_ingest(abs_path=clean, namespace=namespace, raw_data=data)
                     # print(f"sha =  {sha}")
                     # print(f"pfk =  {pfk}")
@@ -200,9 +199,12 @@ class Engine:
                 self.ingest_blob(i3d_blob, clean, namespace)
 
     def ingest_blob(self, i3d_blob, i3d_path, namespace):
-            print(f"i3d_path = {i3d_path}")
+            # print(f"i3d_path = {i3d_path}")
+            if self.ui and hasattr(self.ui, 'i3dSelect'):
+                self.ui.i3dSelect.blockSignals(True)
+
             _, i3d_sha = self.png_this(i3d_path)
-            print(f"i3d_sha = {i3d_sha}")
+            # print(f"i3d_sha = {i3d_sha}")
             # ---------------------------------------------------------
             # READ <Files> AND BUILD LOCAL fileId → PFk LOOKUP
             # ---------------------------------------------------------
@@ -221,14 +223,14 @@ class Engine:
 
                 file_id = file_node.attrib.get("fileId")
                 filename = file_node.attrib.get("filename")
-                print(f"filename = {filename}")
+                # print(f"filename = {filename}")
                 # print(f"i3d_path = {i3d_path}")
                 # ------------------------------------------------------------
                 # 1. First attempt: resolve filename as namespace token
                 # ------------------------------------------------------------
                 file_abs_path, file_namespace, _ = self.resolve_path(filename, i3d_path)
-                print(f"file_abs_path =  {file_abs_path}")
-                print(f"file_namespace = {file_namespace}")
+                # print(f"file_abs_path =  {file_abs_path}")
+                # print(f"file_namespace = {file_namespace}")
 
                 # ------------------------------------------------------------
                 # 2a. If namespace indicates broken → try relative to I3D
@@ -309,11 +311,11 @@ class Engine:
             nodeid_to_psk_local = {}
             print("Build PSK")
             for rec in records:
-                print(f"rec = {rec}")
+                # print(f"rec = {rec}")
                 node = rec["element"]
                 node_id = node.attrib.get("nodeId")
                 node_path = rec["node_path"]
-                print(f"TYPE={node.tag}  NAME={node.attrib.get('name')}  node_path={node_path}")
+                print(f"NODE_TAG={node.tag}  NAME={node.attrib.get('name')}  node_path={node_path}")
                 psk, is_new = self.psk_process_node(
                     node,
                     node_path,
@@ -333,7 +335,8 @@ class Engine:
                     self.reused_psks += 1
             def local_psk_lookup(nid):
                 return nodeid_to_psk_local.get(nid, "????")
-
+            if self.ui and hasattr(self.ui, 'i3dSelect'):
+                self.ui.i3dSelect.blockSignals(False)
             self.psk_finalize_hierarchy(records, path_to_psk, local_psk_lookup, i3d_name)
 
     # ---------------------------------------------------------
@@ -362,9 +365,9 @@ class Engine:
                 raise RuntimeError(f"PFK {pfk} has conflicting SHA1 values!")
             
             start_dir = self.env.get("START_DIR") if self.env else None
-            local_repo = self.env.get("LOCAL_REPO") if self.env else None
-            if start_dir and local_repo and start_dir == local_repo:
-                self.registry.LOCAL_PFK[pfk] = entry
+            mod_repo = self.env.get("MOD_REPO") if self.env else None
+            if start_dir and mod_repo and start_dir == mod_repo:
+                self.registry.MOD_PFK[pfk] = entry
 
             source = entry["source"]
 
@@ -404,9 +407,9 @@ class Engine:
                     entry["source"].append(namespace)
                     entry["source"].sort(key=self.authority_key)
                 start_dir = self.env.get("START_DIR") if self.env else None
-                local_repo = self.env.get("LOCAL_REPO") if self.env else None
-                if start_dir and local_repo and start_dir == local_repo:
-                    self.registry.LOCAL_PMK[pmk] = entry
+                mod_repo = self.env.get("MOD_REPO") if self.env else None
+                if start_dir and mod_repo and start_dir == mod_repo:
+                    self.registry.MOD_PMK[pmk] = entry
                 return pmk, is_new
 
             entry = self.build_pmk_entry(
@@ -418,9 +421,9 @@ class Engine:
             )
             self.registry.GLOBAL_PMK[pmk] = entry
             start_dir = self.env.get("START_DIR") if self.env else None
-            local_repo = self.env.get("LOCAL_REPO") if self.env else None
-            if start_dir and local_repo and start_dir == local_repo:
-                self.registry.LOCAL_PMK[pmk] = entry
+            mod_repo = self.env.get("MOD_REPO") if self.env else None
+            if start_dir and mod_repo and start_dir == mod_repo:
+                self.registry.MOD_PMK[pmk] = entry
 
             return pmk, is_new
 
@@ -582,7 +585,7 @@ class Engine:
             "namespace": identity["namespace"],
             "sha": identity["sha"],  # SHA of the I3D file
             "name": identity["name"],
-            "type": identity["type"],
+            "node_tag": identity["node_tag"],
             "path": identity["path_str"],
             "raw_path": identity["path"],
             "slotCount": identity["slot_count"],
@@ -603,7 +606,6 @@ class Engine:
 
         return entry
 
-
     def psk_build_identity(self, node, path, namespace, local_material_lookup, i3d_name, sha):
         """
         Build the identity blob for a node.
@@ -613,7 +615,7 @@ class Engine:
         shape_id = node.attrib.get("shapeId")
         path_str = self.compact_path(path) if hasattr(self, "compact_path") else compact_path(path)
         raw_path_str = ",".join(map(str, path))
-        print(f"path = {path}, path_str = {path_str}")
+        # print(f"path = {path}, path_str = {path_str}")
         # Extract transform attributes
         translation = node.attrib.get("translation")
         rotation    = node.attrib.get("rotation")
@@ -640,7 +642,7 @@ class Engine:
             "i3d_name": i3d_name,
             "sha": sha,
             "name": name,
-            "type": node.tag,
+            "node_tag": node.tag,
             "shapeId": shape_id,
             "path_str": path_str,
             "path": raw_path_str,
@@ -659,7 +661,7 @@ class Engine:
             PSKs are grouped by i3d_name, so hierarchy must update inside that group.
             """
             global_psk = self.registry.GLOBAL_PSK if hasattr(self, "registry") and hasattr(self.registry, "GLOBAL_PSK") else self.GLOBAL_PSK
-            local_psk = self.registry.LOCAL_PSK if hasattr(self, "registry") and hasattr(self.registry, "LOCAL_PSK") else self.LOCAL_PSK
+            mod_psk = self.registry.MOD_PSK if hasattr(self, "registry") and hasattr(self.registry, "MOD_PSK") else self.MOD_PSK
 
             # Safety: ensure group exists
             if i3d_name not in global_psk:
@@ -668,7 +670,7 @@ class Engine:
             for rec in records:
                 node_path = rec["node_path"]
                 this_psk = path_to_psk[tuple(node_path)]
-                print(f"node_path = {node_path}, this_psk = {this_psk}\n\n")
+                # print(f"node_path = {node_path}, this_psk = {this_psk}\n\n")
                 # Parent
                 parent_psk = None
                 if node_path:
@@ -697,11 +699,11 @@ class Engine:
                     global_psk[i3d_name][this_psk]["skinBindNodeIds"] = psk_ids
 
                 # Update LOCAL registry (if present)
-                if i3d_name in local_psk and this_psk in local_psk[i3d_name]:
-                    local_psk[i3d_name][this_psk]["parent"] = parent_psk
-                    local_psk[i3d_name][this_psk]["children"] = children
+                if i3d_name in mod_psk and this_psk in mod_psk[i3d_name]:
+                    mod_psk[i3d_name][this_psk]["parent"] = parent_psk
+                    mod_psk[i3d_name][this_psk]["children"] = children
                     if psk_ids:
-                        local_psk[i3d_name][this_psk]["skinBindNodeIds"] = psk_ids
+                        mod_psk[i3d_name][this_psk]["skinBindNodeIds"] = psk_ids
 
     # ---------------------------------------------------------
     # FILE READERS/LOADERS/WRITERS (called directly by ingest_blob)
@@ -725,6 +727,10 @@ class Engine:
             # ------------------------------------------------------------
             root = ET.fromstring(i3d_blob)
             i3d_name = root.attrib.get("name", "unknown.i3d")
+            if self.ui and hasattr(self.ui, 'i3dSelect'):
+                # Only add if it's not already in the combobox
+                if self.ui.i3dSelect.findText(i3d_name) == -1:
+                    self.ui.i3dSelect.addItem(i3d_name)
             # Find the requested top-level element
             element = root.find(element_name)
             if element is None:
@@ -980,14 +986,14 @@ class Engine:
 
     def psk_process_node(self, node, path, namespace, path_to_psk, local_material_lookup, i3d_name, sha):
             """
-            Process a single node into GLOBAL_PSK + LOCAL_PSK.
+            Process a single node into GLOBAL_PSK + MOD_PSK.
             Returns psk, is_new.
             """
             identity = self.psk_build_identity(node, path, namespace, local_material_lookup, i3d_name, sha)
             id40, psk, is_new = self.psk_assign_id40(identity)
 
             global_psk = self.registry.GLOBAL_PSK if hasattr(self, "registry") and hasattr(self.registry, "GLOBAL_PSK") else self.GLOBAL_PSK
-            local_psk = self.registry.LOCAL_PSK if hasattr(self, "registry") and hasattr(self.registry, "LOCAL_PSK") else self.LOCAL_PSK
+            mod_psk = self.registry.MOD_PSK if hasattr(self, "registry") and hasattr(self.registry, "MOD_PSK") else self.MOD_PSK
 
             if is_new:
                 entry = self.psk_build_entry(identity, id40, psk)
@@ -1000,13 +1006,13 @@ class Engine:
                 global_psk[i3d_name][psk] = entry
 
             start_dir = self.env.get("START_DIR") if self.env else getattr(self, "START_DIR", None)
-            local_repo = self.env.get("LOCAL_REPO") if self.env else getattr(self, "LOCAL_REPO", None)
+            mod_repo = self.env.get("MOD_REPO") if self.env else getattr(self, "MOD_REPO", None)
 
-            if start_dir == local_repo:
-                if i3d_name not in local_psk:
-                    local_psk[i3d_name] = {}
+            if start_dir == mod_repo:
+                if i3d_name not in mod_psk:
+                    mod_psk[i3d_name] = {}
 
-                local_psk[i3d_name][psk] = global_psk[i3d_name][psk]
+                mod_psk[i3d_name][psk] = global_psk[i3d_name][psk]
 
             # Track path → psk mapping
             path_to_psk[tuple(path)] = psk
@@ -1039,12 +1045,12 @@ class Engine:
             if not fname:
                 return None, None, False
             clean = fname.replace("\\", "/").strip()
-            print(f"resolve_path() - fname = {fname}, i3d_path = {i3d_path}, clean = {clean}")
+            # print(f"resolve_path() - fname = {fname}, i3d_path = {i3d_path}, clean = {clean}")
 
             data = self.env.get("DATA") if self.env else None
             mods = self.env.get("MODS") if self.env else None
             mats = self.env.get("MATS") if self.env else None
-            local_repo = self.env.get("LOCAL_REPO") if self.env else None
+            mod_repo = self.env.get("MOD_REPO") if self.env else None
 
             # ------------------------------------------------------------
             # Case 0: broken relative path (contains ../)
@@ -1094,7 +1100,7 @@ class Engine:
             # ------------------------------------------------------------
             if clean.startswith("$repo/"):
                 rel = clean[len("$repo/"):].replace("\\", "/").lstrip("/")
-                abs_path = f"{local_repo}/{rel}" if local_repo else f"/{rel}"
+                abs_path = f"{mod_repo}/{rel}" if mod_repo else f"/{rel}"
                 return abs_path, clean, False
 
             # ------------------------------------------------------------
@@ -1128,8 +1134,8 @@ class Engine:
             # ------------------------------------------------------------
             # Case 8: $repo path (absolute)
             # ------------------------------------------------------------
-            if local_repo and clean.startswith(local_repo):
-                rel = clean[len(local_repo):].replace("\\", "/").lstrip("/")
+            if mod_repo and clean.startswith(mod_repo):
+                rel = clean[len(mod_repo):].replace("\\", "/").lstrip("/")
                 namespace = f"$repo/{rel}"
                 return clean, namespace, False
 
@@ -1155,7 +1161,7 @@ class Engine:
 
             if i3d_path:
                 base = i3d_path.replace("\\", "/")
-                print(f"resolve_path() i3d resovler")
+                # print(f"resolve_path() i3d resovler")
                 # ZIP-anchored i3d
                 if ".zip/" in base.lower():
                     # ZIP file path
@@ -1171,7 +1177,7 @@ class Engine:
                     # full absolute path inside the ZIP
                     abs_path = f"{zip_path}/{i3d_dir}/{rel}"
                     namespace = self.resolve_namespace(abs_path, rel)
-                    print(f" resovle_path() 'if' loop - abs_path = {abs_path}, namespace = {namespace}")
+                    # print(f" resovle_path() 'if' loop - abs_path = {abs_path}, namespace = {namespace}")
                     return abs_path, namespace, True
 
                 # Folder-anchored i3d
@@ -1180,7 +1186,7 @@ class Engine:
                     rel = clean.lstrip("/")
                     abs_path = f"{i3d_dir}/{rel}"
                     namespace = self.resolve_namespace(abs_path, rel)
-                    print(f" resovle_path() 'else' loop - abs_path = {abs_path}, namespace = {namespace}")
+                    # print(f" resovle_path() 'else' loop - abs_path = {abs_path}, namespace = {namespace}")
                     return abs_path, namespace, False
 
             # ------------------------------------------------------------
@@ -1342,7 +1348,7 @@ class Engine:
 
     def save_regs(self):
             global_yaml = self.env.get("GLOBAL_YAML") if self.env else None
-            local_yaml = self.env.get("LOCAL_YAML") if self.env else None
+            mod_yaml = self.env.get("MOD_YAML") if self.env else None
             mod_name = self.env.get("MOD_NAME", "mod") if self.env else "mod"
 
             save_yaml(global_yaml, {
@@ -1351,10 +1357,10 @@ class Engine:
                 "PSKreg": self.registry.GLOBAL_PSK
             })
 
-            save_yaml(local_yaml, {
-                f"{mod_name}_PFKreg": self.registry.LOCAL_PFK,
-                f"{mod_name}_PMKreg": self.registry.LOCAL_PMK,
-                f"{mod_name}_PSKreg": self.registry.LOCAL_PSK
+            save_yaml(mod_yaml, {
+                f"{mod_name}_PFKreg": self.registry.MOD_PFK,
+                f"{mod_name}_PMKreg": self.registry.MOD_PMK,
+                f"{mod_name}_PSKreg": self.registry.MOD_PSK
             })
 
     def build_pmk_entry(self, material_element, identity_blob, pmk, sha, namespace):
@@ -1393,7 +1399,7 @@ class Engine:
         data = self.env.get("DATA") if self.env else getattr(self, "DATA", None)
         mats = self.env.get("MATS") if self.env else getattr(self, "MATS", None)
         mods = self.env.get("MODS") if self.env else getattr(self, "MODS", None)
-        local_repo = self.env.get("LOCAL_REPO") if self.env else getattr(self, "LOCAL_REPO", None)
+        mod_repo = self.env.get("MOD_REPO") if self.env else getattr(self, "MOD_REPO", None)
 
         if data and abs_path.startswith(data):
             return f"$data/{rel}"
@@ -1402,7 +1408,7 @@ class Engine:
         if mods and abs_path.startswith(mods):
             rel_full = abs_path[len(mods):].lstrip("/").replace("\\", "/")
             return f"$mods/{rel_full}"
-        if local_repo and abs_path.startswith(local_repo):
+        if mod_repo and abs_path.startswith(mod_repo):
             return f"$repo/{rel}"
         return rel
 
@@ -1483,15 +1489,15 @@ class Engine:
         """
         # Select registry + field name from self.registry
         if registry_type == "PMK":
-            reg = self.registry.LOCAL_PMK if use_local else self.registry.GLOBAL_PMK
+            reg = self.registry.MOD_PMK if use_local else self.registry.GLOBAL_PMK
             field = "materialName"
 
         elif registry_type == "PSK":
-            reg = self.registry.LOCAL_PSK if use_local else self.registry.GLOBAL_PSK
+            reg = self.registry.MOD_PSK if use_local else self.registry.GLOBAL_PSK
             field = "name" 
 
         elif registry_type == "PFK":
-            reg = self.registry.LOCAL_PFK if use_local else self.registry.GLOBAL_PFK
+            reg = self.registry.MOD_PFK if use_local else self.registry.GLOBAL_PFK
             field = "fileName"
 
         else:

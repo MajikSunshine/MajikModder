@@ -5,8 +5,9 @@ class Registry:
         self.GLOBAL_PFK = None
         self.GLOBAL_PMK = None
         self.GLOBAL_PSK = None
-        self.LOCAL_PFK = None
-        self.LOCAL_PMK = None
+        self.MOD_PFK = None
+        self.MOD_PMK = None
+        self.MOD_PSK = None
         self.LOCAL_PSK = None
 
 class Engine:

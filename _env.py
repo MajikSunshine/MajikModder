@@ -4,7 +4,7 @@
 import os
 import json
 from  _global_regs import load_global_regs
-from  _local_regs import load_local_regs
+from  _mod_regs import load_mod_regs
 from _registry import Registry
 
 # ---------- helpers ----------
@@ -90,24 +90,24 @@ def init_mod_env(root, mod_name, engine):
     
     mod_root = os.path.join(root, mod_name)
     print(f"init_mod_env: mod_root - {mod_root}")
-    local_mm = os.path.join(mod_root, "_mm")
-    local_repo = os.path.join(mod_root, mod_name)
+    mod_mm = os.path.join(mod_root, "_mm")
+    mod_repo = os.path.join(mod_root, mod_name)
 
-    os.makedirs(local_mm, exist_ok=True)
-    os.makedirs(local_repo, exist_ok=True)
-    os.makedirs(os.path.join(local_mm, "file_sync"), exist_ok=True)
-    os.makedirs(os.path.join(local_mm, "material_sync"), exist_ok=True)
-    os.makedirs(os.path.join(local_mm, "node_sync"), exist_ok=True)
-    os.makedirs(os.path.join(local_mm, "i3dMaps"), exist_ok=True)
+    os.makedirs(mod_mm, exist_ok=True)
+    os.makedirs(mod_repo, exist_ok=True)
+    os.makedirs(os.path.join(mod_mm, "file_sync"), exist_ok=True)
+    os.makedirs(os.path.join(mod_mm, "material_sync"), exist_ok=True)
+    os.makedirs(os.path.join(mod_mm, "node_sync"), exist_ok=True)
+    os.makedirs(os.path.join(mod_mm, "i3dMaps"), exist_ok=True)
 
     os.makedirs(mm_root(root), exist_ok=True)
     os.makedirs(mm_mats_root(root), exist_ok=True)
 
-    local_yaml = os.path.join(local_mm, "local.yaml")
+    mod_yaml = os.path.join(mod_mm, "mod.yaml")
     global_yaml = mm_global_yaml(root)
 
-    if not os.path.exists(local_yaml):
-        with open(local_yaml, "w", encoding="utf-8") as f:
+    if not os.path.exists(mod_yaml):
+        with open(mod_yaml, "w", encoding="utf-8") as f:
             f.write("{}\n")
     if not os.path.exists(global_yaml):
         with open(global_yaml, "w", encoding="utf-8") as f:
@@ -115,23 +115,23 @@ def init_mod_env(root, mod_name, engine):
 
     if engine.registry is None:
         engine.registry = Registry()
-    # reload only local registries
-    engine.registry.LOCAL_PFK, engine.registry.LOCAL_PMK, engine.registry.LOCAL_PSK = \
-        load_local_regs(local_yaml, mod_name)
+    # reload only mod registries
+    engine.registry.MOD_PFK, engine.registry.MOD_PMK, engine.registry.MOD_PSK = \
+        load_mod_regs(mod_yaml, mod_name)
     return {
         "MOD_NAME": mod_name,
         "MOD_ROOT": mod_root,
-        "LOCAL_MM": local_mm,
-        "LOCAL_REPO": local_repo,
-        "FILE_SYNC": os.path.join(local_mm, "file_sync"),
-        "MATERIAL_SYNC": os.path.join(local_mm, "material_sync"),
-        "NODE_SYNC": os.path.join(local_mm, "node_sync"),
-        "I3D_MAPS": os.path.join(local_mm, "i3dMaps"),
-        "LOCAL_YAML": local_yaml,
+        "MOD_MM": mod_mm,
+        "MOD_REPO": mod_repo,
+        "FILE_SYNC": os.path.join(mod_mm, "file_sync"),
+        "MATERIAL_SYNC": os.path.join(mod_mm, "material_sync"),
+        "NODE_SYNC": os.path.join(mod_mm, "node_sync"),
+        "I3D_MAPS": os.path.join(mod_mm, "i3dMaps"),
+        "MOD_YAML": mod_yaml,
         "MM_ROOT": mm_root(root),
         "GLOBAL_YAML": global_yaml,
         "MATS": mm_mats_root(root),
-        "START_DIR": local_repo,
+        "START_DIR": mod_repo,
     }
 
 # ---------- startup ----------
@@ -195,9 +195,9 @@ def startup(root, version, ui):
         engine.registry = Registry()
     engine.registry.GLOBAL_PFK, engine.registry.GLOBAL_PMK, engine.registry.GLOBAL_PSK = \
         load_global_regs(ui.engine.env["GLOBAL_YAML"])
-    engine.registry.LOCAL_PFK, engine.registry.LOCAL_PMK, engine.registry.LOCAL_PSK = \
-        load_local_regs(ui.engine.env["LOCAL_YAML"], ui.engine.env["MOD_NAME"])
+    engine.registry.MOD_PFK, engine.registry.MOD_PMK, engine.registry.MOD_PSK = \
+        load_mod_regs(ui.engine.env["MOD_YAML"], ui.engine.env["MOD_NAME"])
     print(ui.engine.env["MOD_NAME"])
-    ui.MajikTreeWidget.populate_from_psk()
+    # ui.MajikTreeWidget.populate_from_psk()
     ui.run_flag = True
     print(f"ui.run_flage = {ui.run_flag}")
