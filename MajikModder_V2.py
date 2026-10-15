@@ -104,6 +104,64 @@ class UI(QtWidgets.QMainWindow):
         self.writei3d1Button.clicked.connect(self.run_generate_i3d)
         self.i3dSelect.currentIndexChanged.connect(self.on_i3d_selected)
 
+        self.master_widget_map = {
+            # Lights
+            "type": (self.lightTypeComboBox, "combo", "Directional"),
+            "emitDiffuse": (self.emitDiffuseCheckBox, "bool", "false"),
+            "emitSpecular": (self.emitSpecularCheckBox, "bool", "false"),
+            "castShadowMap": (self.castShadowMapCheckBox, "bool", "false"),
+            "depthMapBias": (self.depthMapBiasDoubleSpinBox, "float", 0.0012),
+            "depthMapSlopeScaleBias": (self.depthMapSlopeScaleBiasSpinBox, "int", 2),
+            "depthMapSlopeClamp": (self.depthMapSlopeClampDoubleSpinBox, "float", 0.0005),
+            "shadowFarDistance": (self.shadowFarDistanceDoubleSpinBox, "float", 1000),
+            "shadowExtrusionDistance": (self.shadowExtrusionDistanceDoubleSpinBox, "float", 200),
+            "softShadowsLightSize": (self.softShadowsLightSizeDoubleSpinBox, "float", 0.01),
+            "softShadowsLightDistance": (self.softShadowsLightDistanceDoubleSpinBox, "float", 15),
+            "softShadowsDepthBiasFactor": (self.softShadowsDepthBiasFactorDoubleSpinBox, "float", 5),
+            "softShadowsMaxPenumbraSize": (self.softShadowsMaxPenumbraSizeDoubleSpinBox, "float", 0.5),
+            "range": (self.rangeSpinBox, "int", 500),
+            "coneAngle": (self.coneAngleSpinBox, "int", 60),
+            "dropOff": (self.dropOffSpinBox, "int", 5),
+            "depthMapResolution": (self.depthMapResolutionSpinBox, "int", 1024),
+            
+            # Cameras[cite: 2]
+            "fov": (self.fovDoubleSpinBox, "float", 60.0),
+            "nearClip": (self.nearClipDoubleSpinBox, "float", 0.1),
+            "farClip": (self.farClipSpinBox, "int", 10000),
+            "orthographicHeight": (self.orthographicHeightSpinBox, "int", 100),
+
+            # Shapes
+            "dynamic": (self.radioButtondynamic, "bool", "false"),
+            "kinematic": (self.radioButtonkinematic, "bool", "false"),
+            "static": (self.radioButtonstatic, "bool", "false"),
+            "compound": (self.compoundCheckBox, "bool", "false"),
+            "compoundChild": (self.compoundChildCheckBox, "bool", "false"),
+            "nonRenderable": (self.nonRenderableCheckBox, "bool", "false"),
+            "decalLayer": (self.decalLayerSpinBox, "int", 0),
+            "clipDistance": (self.shapeClipDistanceSpinBox, "int", 0),
+            "density": (self.densityDoubleSpinBox, "float", 0.0),
+            "collisionFilterGroup": (self.collisionFilterGroupLineEdit, "str", ""),
+            "collisionFilterMask": (self.collisionFilterMaskLineEdit, "str", ""),
+            "castsShadows": (self.castsShadowsCheckBox, "bool", "false"),
+            "receiveShadows": (self.receiveShadowsCheckBox, "bool", "false"),
+            "distanceBlending": (self.distanceBlendingCheckBox, "bool", "false"),
+            "occluder": (self.occluderCheckBox, "bool", "false"),
+            "terrainDecal": (self.terrainDecalCheckBox, "bool", "false"),
+            "doubleSided": (self.doubleSidedCheckBox, "bool", "false"),
+            "materialHolder": (self.materialHolderCheckBox, "bool", "false"),
+        }
+
+        # Automatically connect all mapped widgets based on their control type
+        for key, (widget, w_type, _) in self.master_widget_map.items():
+            if w_type == "bool":
+                widget.clicked.connect(self.save_current_node_attributes)
+            elif w_type in ("int", "float"):
+                widget.valueChanged.connect(self.save_current_node_attributes)
+            elif w_type == "str":
+                widget.textChanged.connect(self.save_current_node_attributes)
+            elif w_type == "combo":
+                widget.currentTextChanged.connect(self.save_current_node_attributes)
+
     def load(self):
         """Lifecycle hook called by _env.startup()"""
         pass
@@ -269,85 +327,47 @@ class UI(QtWidgets.QMainWindow):
         mod_name = self.engine.env["MOD_NAME"]
         mod_name = f"{mod_name}.i3d"
         selected_items = self.MajikTreeWidget.selectedItems()
+        if not selected_items:
+            return
+            
         item = selected_items[0]
         psk_id = item.text(2)
-        psk_reg = self.engine.registry.LOCAL_PSK[psk_id]
+        psk_reg = self.engine.registry.LOCAL_PSK.get(psk_id)
+        if not psk_reg:
+            return
+
         node_type = psk_reg.get("node_tag", "").lower()
+        
+        # General Node Info
         self.display_psk.setText(psk_id)
-        self.display_psk_name.setText(psk_reg.get("node_name"))
-        self.display_psk_path.setText(psk_reg.get("node_path"))
-        self.display_psk_type.setText(psk_reg.get("node_type"))
-        # Set label values
-        self.A_translationVector.set_label("mudtranslation")
-        self.B_rotationVector.set_label("mudrotation")
-        self.C_scaleVector.set_label("mudscale")
-        print(f"node_type = {node_type}")
-        # set page based on node type
+        self.display_psk_name.setText(psk_reg.get("node_name", ""))
+        self.display_psk_path.setText(psk_reg.get("node_path", ""))
+        self.display_psk_type.setText(psk_reg.get("node_type", ""))
+        
+        # Labels for standard vectors
+        self.A_translationLabel.setText("translation")
+        self.B_rotationLabel.setText("rotation")
+        self.C_scaleLabel.setText("scale")
+
+        # Page switching and dictionary-driven loading
         if node_type == "light":
             self.stackedWidget.setCurrentWidget(self.Lights)
-                        # Light & Camera Node Properties
-            light_type = psk_reg.get("type", "")
-            if light_type:
-                self.lightTypeComboBox.setCurrentText(light_type.capitalize())
-            print(psk_reg.get("color"))
-            self.colorVector3DWidget.set_label("mudColor")
+            self.colorVector3DWidget.set_label("Color")
             self.colorVector3DWidget.set_vector_string(str(psk_reg.get("color", "0 0 0")))
+            # self.load_attributes_from_registry(psk_reg, self.light_widget_map)
             
-            # Checkboxes for emission and shadows
-            self.emitDiffuseCheckBox.setChecked(str(psk_reg.get("emitDiffuse", "false")).lower() == "true")
-            self.emitSpecularCheckBox.setChecked(str(psk_reg.get("emitSpecular", "false")).lower() == "true")
-            self.castShadowMapCheckBox.setChecked(str(psk_reg.get("castShadowMap", "false")).lower() == "true")
-            
-            # Numeric / Float attributes
-            self.depthMapBiasDoubleSpinBox.setValue(float(psk_reg.get("depthMapBias", "0.0012")))
-            self.depthMapSlopeScaleBiasSpinBox.setValue(int(psk_reg.get("depthMapSlopeScaleBias", "2")))
-            self.depthMapSlopeClampDoubleSpinBox.setValue(float(psk_reg.get("depthMapSlopeClamp", "0.0005")))
-            self.shadowFarDistanceDoubleSpinBox.setValue(float(psk_reg.get("shadowFarDistance", "1000")))
-            self.shadowExtrusionDistanceDoubleSpinBox.setValue(float(psk_reg.get("shadowExtrusionDistance", "200")))
-            self.softShadowsLightSizeDoubleSpinBox.setValue(float(psk_reg.get("softShadowsLightSize", "0.01")))
-            self.softShadowsLightDistanceDoubleSpinBox.setValue(float(psk_reg.get("softShadowsLightDistance", "15")))
-            self.softShadowsDepthBiasFactorDoubleSpinBox.setValue(float(psk_reg.get("softShadowsDepthBiasFactor", "5")))
-            self.softShadowsMaxPenumbraSizeDoubleSpinBox.setValue(float(psk_reg.get("softShadowsMaxPenumbraSize", "0.5")))
-            self.rangeSpinBox.setValue(int(psk_reg.get("range", "500")))
-            self.coneAngleSpinBox.setValue(int(psk_reg.get("coneAngle", "60")))
-            self.dropOffSpinBox.setValue(int(psk_reg.get("dropOff", "5")))
-            
-            # Resolution spinbox (integer)
-            self.depthMapResolutionSpinBox.setValue(int(psk_reg.get("depthMapResolution", "1024")))
         elif node_type == "camera":
             self.stackedWidget.setCurrentWidget(self.Cameras)
+            
         elif node_type == "shape":
             self.stackedWidget.setCurrentWidget(self.Shapes)
-            # Set radio buttons based on individual binary registry values
             self.RadioButtonRigidBodyNone.setChecked(True)
-            self.radioButtondynamic.setChecked(str(psk_reg.get("dynamic", "false")).lower() == "true")
-            self.radioButtonkinematic.setChecked(str(psk_reg.get("kinematic", "false")).lower() == "true")
-            self.radioButtonstatic.setChecked(str(psk_reg.get("static", "false")).lower() == "true")
-
-            # Set checkboxes based on registry values
-            self.compoundCheckBox.setChecked(str(psk_reg.get("compound", "false")).lower() == "true")
-            self.compoundChildCheckBox.setChecked(str(psk_reg.get("compoundChild", "false")).lower() == "true")
-            self.nonRenderableCheckBox.setChecked(psk_reg.get("nonRenderable", "false").lower() == "true")
-
-            self.decalLayerSpinBox.setValue(int(psk_reg.get("decalLayer", 0)))
-            self.shapeClipDistanceSpinBox.setValue(int(psk_reg.get("clipDistance", 0)))
-            self.densityDoubleSpinBox.setValue(float(psk_reg.get("density", 0.0)))
-            self.collisionFilterGroupLineEdit.setText(psk_reg.get("collisionFilterGroup", ""))
-            self.collisionFilterMaskLineEdit.setText(psk_reg.get("collisionFilterMask", ""))
-
-            # Checkboxes defaulting to "false" when omitted
-            self.castsShadowsCheckBox.setChecked(psk_reg.get("castsShadows", "false").lower() == "true")
-            self.receiveShadowsCheckBox.setChecked(psk_reg.get("receiveShadows", "false").lower() == "true")
-            self.distanceBlendingCheckBox.setChecked(psk_reg.get("distanceBlending", "false").lower() == "true")
-
-            # Checkboxes that default to "true" or have specific behaviors when active/omitted
-            self.nonRenderableCheckBox.setChecked(psk_reg.get("nonRenderable", "false").lower() == "true")
-            self.occluderCheckBox.setChecked(psk_reg.get("occluder", "false").lower() == "true")
-            self.terrainDecalCheckBox.setChecked(psk_reg.get("terrainDecal", "false").lower() == "true")
-            self.doubleSidedCheckBox.setChecked(psk_reg.get("doubleSided", "false").lower() == "true")
-            self.materialHolderCheckBox.setChecked(psk_reg.get("materialHolder", "false").lower() == "true")
+            # self.load_attributes_from_registry(psk_reg, self.shape_widget_map)
+            
         else:
             self.stackedWidget.setCurrentWidget(self.Transforms)
+
+        self.load_attributes_from_registry(psk_reg)
 
     def on_save_clicked(self):
         # 1. Force the tree to write its current layout into LOCAL_PSK first
@@ -383,11 +403,77 @@ class UI(QtWidgets.QMainWindow):
         print(f"selected_i3d = {selected_i3d}")
         self.engine.registry.LOCAL_PSK = copy.deepcopy(self.engine.registry.MOD_PSK.get(selected_i3d, {}))
         self.MajikTreeWidget.populate_from_psk()
+        self.load_attributes_from_registry(self.engine.registry.LOCAL_PSK)
         print("[INFO] UI edits discarded; tree reset from memory.")
 
     # ----------------
     # vector calls
     # ----------------
+
+    def setCurrentText(self, psk_reg):
+        print("setCurrentText")
+        for key, (widget, w_type, default) in self.master_widget_map.items():
+            val = psk_reg.get(key, default)
+            if w_type == "bool":
+                widget.setChecked(str(val).lower() == "true")
+            elif w_type == "int":
+                widget.setValue(int(val))
+            elif w_type == "float":
+                widget.setValue(float(val))
+            elif w_type == "str":
+                widget.setText(str(val))
+            elif w_type == "combo":
+                print(f"val = {val}")
+                widget.setCurrentText(str(val).capitalize())
+
+    def save_attributes_to_registry(self, psk_reg, widget_map):
+        """Generic saver for a given widget map."""
+        for key, (widget, w_type, _) in widget_map.items():
+            if w_type == "bool":
+                psk_reg[key] = "true" if widget.isChecked() else "false"
+            elif w_type in ("int", "float"):
+                psk_reg[key] = str(widget.value())
+            elif w_type == "str":
+                psk_reg[key] = widget.text()
+            elif w_type == "combo":
+                psk_reg[key] = widget.currentText()
+
+    def load_attributes_from_registry(self, psk_reg):
+        for key, (widget, w_type, default) in self.master_widget_map.items():
+            val = psk_reg.get(key, default)
+            if w_type == "bool":
+                widget.setChecked(str(val).lower() == "true")
+            elif w_type == "int":
+                widget.setValue(int(val))
+            elif w_type == "float":
+                widget.setValue(float(val))
+            elif w_type == "str":
+                widget.setText(str(val))
+            elif w_type == "combo":
+                widget.setCurrentText(str(val).capitalize())
+
+    def save_current_node_attributes(self):
+        print("save_current_node_attributes")
+        selected_items = self.MajikTreeWidget.selectedItems()
+        if not selected_items:
+            return
+            
+        item = selected_items[0]
+        psk_id = item.text(2)
+        psk_reg = self.engine.registry.LOCAL_PSK.get(psk_id)
+        if not psk_reg:
+            return
+
+        for key, (widget, w_type, _) in self.master_widget_map.items():
+            if w_type == "bool":
+                psk_reg[key] = "true" if widget.isChecked() else "false"
+            elif w_type in ("int", "float"):
+                psk_reg[key] = str(widget.value())
+            elif w_type == "str":
+                psk_reg[key] = widget.text()
+            elif w_type == "combo":
+                psk_reg[key] = widget.currentText()
+
     def setup_transform_bindings(self):
         print("setup_transform_bindings")
         self.MajikTreeWidget.itemSelectionChanged.connect(self.load_node_transforms)
